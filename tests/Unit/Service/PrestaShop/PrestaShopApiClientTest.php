@@ -490,4 +490,45 @@ final class PrestaShopApiClientTest extends TestCase
         }
         $this->assertSame(1, $calls);
     }
+
+    private function httpErrorMessageFor(string $body, int $statusCode): string
+    {
+        $http = new MockHttpClient([new MockResponse($body, ['http_code' => $statusCode, 'response_headers' => ['Content-Type: text/html']])]);
+
+        try {
+            (new PrestaShopApiClient('http://localhost/prestashop/api', 'K', $http))->getProducts();
+        } catch (PsApiException $e) {
+            $this->assertSame($statusCode, $e->getCode());
+
+            return $e->getMessage();
+        }
+        $this->fail('Expected an HTTP error');
+    }
+
+    public function testAnHtmlErrorPageIsSummarisedByItsTitleOnOneLine(): void
+    {
+        $body = "<!DOCTYPE html>\n<html>\n<head>\n<TITLE>\n  Service &amp; Unavailable\n</TITLE>\n</head>\n<body><h1>Down</h1>\n<!-- cache -->\n</body>\n</html>\n<!--\n-->";
+
+        $this->assertSame('PrestaShop API HTTP error 503: HTML page "Service & Unavailable"', $this->httpErrorMessageFor($body, 503));
+    }
+
+    public function testAnHtmlErrorPageWithoutTitleIsCalledAnHtmlPage(): void
+    {
+        $this->assertSame('PrestaShop API HTTP error 502: HTML page', $this->httpErrorMessageFor("<html>\n<body>Bad gateway</body>\n</html>", 502));
+    }
+
+    public function testAMultiLineErrorBodyIsCollapsedToOneLineAndCapped(): void
+    {
+        $this->assertSame('PrestaShop API HTTP error 500: Fatal error: boom in file.php on line 3', $this->httpErrorMessageFor("Fatal error:\n\n  boom\tin file.php\r\non line 3\n", 500));
+
+        $long = $this->httpErrorMessageFor(str_repeat('ñ', 1000), 500);
+        $this->assertSame('PrestaShop API HTTP error 500: ' . str_repeat('ñ', 300), $long);
+    }
+
+    public function testAJsonErrorBodyIsKeptAsItIs(): void
+    {
+        $body = '{"errors":[{"code":46,"message":"Validation error: \\"lastname\\""}]}';
+
+        $this->assertSame('PrestaShop API HTTP error 400: ' . $body, $this->httpErrorMessageFor($body, 400));
+    }
 }

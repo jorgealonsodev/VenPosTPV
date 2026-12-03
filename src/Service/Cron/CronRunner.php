@@ -24,6 +24,17 @@ use VenPosTPV\Service\Fiscal\Journal\FiscalJournalGuardCache;
  * BLOCKED_BY_FISCAL_JOURNAL, no attempt is counted, and it runs at the first minute
  * after the documents are recovered. Deny by default, as the API: a job added later
  * waits unless it is listed.
+ *
+ * A minute job that fails for a transient reason (isTransientFailure(): the database
+ * or the shop briefly unreachable) is not reported (not in the report's failures, so
+ * tpv:cron writes nothing to STDERR and the panel mails nothing) until it has been
+ * failing that way for TRANSIENT_GRACE_SECONDS since the first failure of the streak;
+ * from then on it is reported every run. Its state (last_error) is saved as for any
+ * failure, so the status page shows it. A success or a failure that is not transient
+ * ends the streak, and the latter is reported at once. The streak lives in a local
+ * file (CronTransientStreak), not in the database, which is what may be down; when it
+ * cannot be saved the failure is reported. Nightly jobs are always reported: they
+ * only get MAX_ATTEMPTS_PER_NIGHT attempts.
  */
 class CronRunner
 {
@@ -32,6 +43,22 @@ class CronRunner
     private const RUNNING_WITHIN_SECONDS = 300;
     private const ERROR_MAX_LENGTH = 300;
     private const NIGHTLY_LOCK = 'cron-nightly';
+    private const TRANSIENT_GRACE_SECONDS = 300;
+
+    /**
+     * Errors that mean the database or the shop was briefly unreachable (matched
+     * case-insensitively anywhere in the error text): see isTransientFailure().
+     */
+    private const TRANSIENT_FAILURE_PATTERNS = [
+        '/SQLSTATE\[HY000\] \[2002\]/i',              // cannot connect to MySQL
+        '/\[2006\]|MySQL server has gone away/i',
+        '/\[2013\]|Lost connection to MySQL/i',
+        '/\[1040\]|Too many connections/i',
+        '/SQLSTATE\[08/i',                              // connection exception class
+        '/PrestaShop API network error/i',
+        '/PrestaShop API HTTP error 5\d\d/i',
+        '/PrestaShop API rate limit exceeded/i',
+    ];
 
     /**
      * The jobs that insert no row whose id the recovery (tpv:fiscal:replay) needs, so
@@ -50,6 +77,7 @@ class CronRunner
 
     private readonly \DateTimeZone $timezone;
     private readonly CronAttemptMarker $marker;
+    private readonly CronTransientStreak $streak;
 
     public function __construct(
         private readonly CronStateStore $store,
@@ -57,8 +85,10 @@ class CronRunner
         #[Autowire('%env(PS_SHOP_TIMEZONE)%')] string $timezone = 'Europe/Madrid',
         ?CronAttemptMarker $marker = null,
         private readonly ?FiscalJournalGuardCache $journalGuard = null,
+        ?CronTransientStreak $streak = null,
     ) {
         $this->marker = $marker ?? new CronAttemptMarker($lock->directory());
+        $this->streak = $streak ?? new CronTransientStreak($lock->directory());
         try {
             $this->timezone = new \DateTimeZone($timezone);
         } catch (\Exception) {
@@ -86,7 +116,7 @@ class CronRunner
         $clock = fn (): \DateTimeImmutable => ($now ?? new \DateTimeImmutable())->setTimezone($this->timezone);
         $this->save(fn () => $this->store->recordRun($clock()));
 
-        $launched = $failures = $skipped = $errors = [];
+        $launched = $failures = $skipped = $errors = $tolerated = [];
         $journalBlocked = null;
         foreach (self::jobs() as $job) {
             $at = $clock();
@@ -136,9 +166,15 @@ class CronRunner
                     $this->marker->finish($job->id, $error === null);
                 }
                 $recorded = $this->record($job, $state, $at, $error);
-                if ($recorded !== null) {
-                    $failures[] = $job->id;
+                if ($error === null || $recorded === null) {
+                    $this->endStreak($job);
+                } else {
                     $errors[$job->id] = $recorded;
+                    if ($this->tolerates($job, $error, $at)) {
+                        $tolerated[] = $job->id;
+                    } else {
+                        $failures[] = $job->id;
+                    }
                 }
             } finally {
                 // Saved before the lock is freed: another process must not start
@@ -149,7 +185,57 @@ class CronRunner
             }
         }
 
-        return new CronReport($launched, $failures, $skipped, $errors);
+        return new CronReport($launched, $failures, $skipped, $errors, $tolerated);
+    }
+
+    /** True when the error text says the database or the shop was briefly unreachable. */
+    public static function isTransientFailure(string $error): bool
+    {
+        foreach (self::TRANSIENT_FAILURE_PATTERNS as $pattern) {
+            if (preg_match($pattern, $error) === 1) {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    /**
+     * Whether a failed job is left unreported for now: a minute job failing for a
+     * transient reason for less than TRANSIENT_GRACE_SECONDS. Any doubt reports it.
+     */
+    private function tolerates(CronJob $job, string $error, \DateTimeImmutable $at): bool
+    {
+        if ($job->dailyAt !== null) {
+            return false;
+        }
+        if (!self::isTransientFailure($error)) {
+            $this->endStreak($job);
+
+            return false;
+        }
+        try {
+            // A start later than now (a clock that was ahead) counts as no streak.
+            $since = self::notAfter($this->streak->since($job->id), $at);
+            if ($since === null) {
+                return $this->streak->start($job->id, $at);
+            }
+
+            return $at->getTimestamp() - $since->getTimestamp() < self::TRANSIENT_GRACE_SECONDS;
+        } catch (\Throwable) {
+            return false;
+        }
+    }
+
+    private function endStreak(CronJob $job): void
+    {
+        if ($job->dailyAt !== null) {
+            return;
+        }
+        try {
+            $this->streak->end($job->id);
+        } catch (\Throwable) {
+        }
     }
 
     /** A guard that cannot answer never holds a job back (the guard itself logs why). */

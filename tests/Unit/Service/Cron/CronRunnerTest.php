@@ -10,8 +10,10 @@ use PHPUnit\Framework\TestCase;
 use VenPosTPV\Service\Cron\CronJob;
 use VenPosTPV\Service\Cron\CronJobOutcome;
 use VenPosTPV\Service\Cron\CronLock;
+use VenPosTPV\Service\Cron\CronReport;
 use VenPosTPV\Service\Cron\CronRunner;
 use VenPosTPV\Service\Cron\CronStateStore;
+use VenPosTPV\Service\Cron\CronTransientStreak;
 use VenPosTPV\Service\Fiscal\Journal\FiscalJournalGuardCache;
 
 /**
@@ -500,6 +502,123 @@ final class CronRunnerTest extends TestCase
             $safe = \in_array($job->id, CronRunner::RUNS_WHILE_JOURNAL_BLOCKED, true);
             self::assertSame(!\in_array($job->id, ['customers', 'backup'], true), $safe, $job->id);
         }
+    }
+
+    private const DB_DOWN = 'Outbox sync failed: An exception occurred in the driver: SQLSTATE[HY000] [2002] No such file or directory';
+    private const SHOP_DOWN = 'Sync failed: Catalog sync failed: PrestaShop API network error: Failed to connect to shop.example port 443: Connection refused';
+
+    /**
+     * Runs the task at $time; each job in $errors fails printing that line as its last.
+     *
+     * @param array<string, string> $errors
+     */
+    private function reportAt(string $time, array $errors = [], ?CronRunner $runner = null): CronReport
+    {
+        return ($runner ?? $this->runner())->run(static fn (CronJob $job): CronJobOutcome => isset($errors[$job->id])
+            ? new CronJobOutcome(1, "working...\n" . $errors[$job->id] . "\n")
+            : new CronJobOutcome(0, 'ok'), self::at($time));
+    }
+
+    public function testABriefTransientFailureOfAMinuteJobIsNotReportedUntilItLastsFiveMinutes(): void
+    {
+        $first = $this->reportAt('2026-11-14 12:00:10', ['stock' => self::SHOP_DOWN]);
+        self::assertSame([], $first->failures());
+        self::assertFalse($first->failed());
+        self::assertSame(['stock'], $first->tolerated());
+        self::assertSame(self::SHOP_DOWN, $first->errors()['stock'] ?? null);
+        self::assertSame(self::SHOP_DOWN, $this->jobStatus($this->runner()->status(self::at('2026-11-14 12:00:20')), 'stock')['last_error'], 'the status page still shows it');
+
+        $fourMinutes = $this->reportAt('2026-11-14 12:04:10', ['stock' => self::SHOP_DOWN]);
+        self::assertSame([], $fourMinutes->failures());
+        self::assertSame(['stock'], $fourMinutes->tolerated());
+
+        $fiveMinutes = $this->reportAt('2026-11-14 12:05:10', ['stock' => self::SHOP_DOWN]);
+        self::assertSame(['stock'], $fiveMinutes->failures());
+        self::assertSame([], $fiveMinutes->tolerated());
+        self::assertSame(self::SHOP_DOWN, $fiveMinutes->errors()['stock']);
+
+        $later = $this->reportAt('2026-11-14 12:06:10', ['stock' => self::SHOP_DOWN]);
+        self::assertSame(['stock'], $later->failures(), 'reported every run once the five minutes are reached');
+    }
+
+    public function testASuccessEndsTheTransientStreak(): void
+    {
+        $this->reportAt('2026-11-14 12:00:10', ['outbox' => self::DB_DOWN]);
+        self::assertSame(['outbox'], $this->reportAt('2026-11-14 12:04:10', ['outbox' => self::DB_DOWN])->tolerated());
+        $this->reportAt('2026-11-14 12:05:10');
+
+        $again = $this->reportAt('2026-11-14 12:06:10', ['outbox' => self::DB_DOWN]);
+        self::assertSame([], $again->failures());
+        self::assertSame(['outbox'], $again->tolerated());
+        self::assertSame(['outbox'], $this->reportAt('2026-11-14 12:10:10', ['outbox' => self::DB_DOWN])->tolerated());
+        self::assertSame(['outbox'], $this->reportAt('2026-11-14 12:11:10', ['outbox' => self::DB_DOWN])->failures());
+    }
+
+    public function testANonTransientFailureIsReportedAtOnceAndEndsTheStreak(): void
+    {
+        $this->reportAt('2026-11-14 12:00:10', ['stock' => self::SHOP_DOWN]);
+
+        $other = $this->reportAt('2026-11-14 12:03:10', ['stock' => 'Sync failed: shop unreachable']);
+        self::assertSame(['stock'], $other->failures());
+        self::assertSame([], $other->tolerated());
+        self::assertSame('Sync failed: shop unreachable', $other->errors()['stock']);
+
+        $transient = $this->reportAt('2026-11-14 12:06:10', ['stock' => self::SHOP_DOWN]);
+        self::assertSame(['stock'], $transient->tolerated(), 'a new streak starts');
+    }
+
+    public function testATransientFailureOfANightlyJobIsReportedAtOnce(): void
+    {
+        $report = $this->reportAt('2026-11-14 03:00:10', ['catalog' => self::SHOP_DOWN]);
+
+        self::assertSame(['catalog'], $report->failures());
+        self::assertSame([], $report->tolerated());
+        self::assertSame(self::SHOP_DOWN, $report->errors()['catalog']);
+    }
+
+    public function testWhenTheStreakCannotBeSavedATransientFailureIsReported(): void
+    {
+        // Its directory would be inside a regular file: nothing can be written there.
+        $streak = new CronTransientStreak($this->lockDir . '/state.sqlite/streaks');
+        $runner = new CronRunner(new CronStateStore($this->connection), new CronLock($this->lockDir), 'Europe/Madrid', streak: $streak);
+
+        $report = $this->reportAt('2026-11-14 12:00:10', ['stock' => self::SHOP_DOWN], $runner);
+
+        self::assertSame(['stock'], $report->failures());
+        self::assertSame([], $report->tolerated());
+    }
+
+    public function testACorruptStreakFileCountsAsNoStreak(): void
+    {
+        file_put_contents($this->lockDir . '/cron-stock.transient', '{"since": "not a date"');
+
+        $report = $this->reportAt('2026-11-14 12:00:10', ['stock' => self::SHOP_DOWN]);
+
+        self::assertSame(['stock'], $report->tolerated());
+        self::assertSame(['stock'], $this->reportAt('2026-11-14 12:05:10', ['stock' => self::SHOP_DOWN])->failures(), 'the new streak started at 12:00:10');
+    }
+
+    /** @return iterable<string, array{string, bool}> */
+    public static function failureTexts(): iterable
+    {
+        yield 'database refused' => [self::DB_DOWN, true];
+        yield 'database gone away' => ['SQLSTATE[HY000]: General error: 2006 MySQL server has gone away', true];
+        yield 'gone away code' => ['SQLSTATE[HY000]: General error: [2006] gone', true];
+        yield 'lost connection' => ['SQLSTATE[HY000]: General error: 2013 Lost connection to MySQL server during query', true];
+        yield 'too many connections' => ['SQLSTATE[08004] [1040] Too many connections', true];
+        yield 'connection class' => ['SQLSTATE[08S01]: Communication link failure', true];
+        yield 'shop network' => [self::SHOP_DOWN, true];
+        yield 'shop 5xx' => ['Sync failed: PrestaShop API HTTP error 503: HTML page "Service Unavailable"', true];
+        yield 'shop rate limit' => ['PrestaShop API rate limit exceeded. Retry after 60 seconds.', true];
+        yield 'shop 4xx' => ['PrestaShop API HTTP error 401: Invalid PS API credentials', false];
+        yield 'integrity error' => ['SQLSTATE[23000]: Integrity constraint violation', false];
+        yield 'anything else' => ['Sync failed: shop unreachable', false];
+    }
+
+    #[\PHPUnit\Framework\Attributes\DataProvider('failureTexts')]
+    public function testOnlyOutagesOfTheDatabaseOrTheShopAreTransient(string $error, bool $transient): void
+    {
+        self::assertSame($transient, CronRunner::isTransientFailure($error));
     }
 
     /**

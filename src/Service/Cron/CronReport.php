@@ -11,13 +11,16 @@ final class CronReport
      * @param list<string> $launched
      * @param list<string> $failures
      * @param list<string> $skipped  still running from an earlier run (or another nightly job is)
-     * @param array<string, string> $errors the error text of each failed job, by id
+     * @param array<string, string> $errors the error text of each failed (or tolerated) job, by id
+     * @param list<string> $tolerated minute jobs that failed for a transient reason not yet
+     *                                lasting long enough to be reported (CronRunner): not in $failures
      */
     public function __construct(
         private readonly array $launched,
         private readonly array $failures,
         private readonly array $skipped,
         private readonly array $errors = [],
+        private readonly array $tolerated = [],
     ) {
     }
 
@@ -43,6 +46,12 @@ final class CronReport
     public function skipped(): array
     {
         return $this->skipped;
+    }
+
+    /** @return list<string> */
+    public function tolerated(): array
+    {
+        return $this->tolerated;
     }
 
     public function failed(): bool

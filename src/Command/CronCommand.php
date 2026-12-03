@@ -19,6 +19,12 @@ use VenPosTPV\Service\Cron\CronRunner;
  * The single scheduled task: the hosting panel runs it every minute and it
  * launches the existing commands that are due (uploads and stock every run, the
  * full catalog, customers and the backup once a night).
+ *
+ * Each failed job is one line on STDERR (what panels set to mail only errors
+ * send) and the exit code is 1. A minute job failing for a transient reason (the
+ * database or the shop briefly unreachable) is not reported until it has lasted
+ * 5 minutes (CronRunner): meanwhile it writes nothing to STDERR, keeps exit code 0
+ * and, in verbose mode, prints a "Tolerated" line on stdout.
  */
 #[AsCommand(name: 'tpv:cron', description: 'Run the scheduled jobs that are due (schedule it every minute)')]
 final class CronCommand extends Command
@@ -43,6 +49,9 @@ final class CronCommand extends Command
                 $output->writeln(isset($waiting[$id])
                     ? "Skipped {$id}: " . CronRunner::BLOCKED_BY_FISCAL_JOURNAL
                     : "Skipped {$id}: still running from an earlier run (or another nightly job is).");
+            }
+            foreach ($report->tolerated() as $id) {
+                $output->writeln("Tolerated {$id}: transient failure, reported if it lasts 5 minutes: " . ($report->errors()[$id] ?? ''), OutputInterface::OUTPUT_RAW);
             }
         }
 
