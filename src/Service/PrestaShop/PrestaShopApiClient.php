@@ -135,6 +135,69 @@ class PrestaShopApiClient
     }
 
     /**
+     * The id and reference of every active product: what the manual sync needs to
+     * find the products the till lacks (the reference tells the generic free-item
+     * products apart). Two light fields, so the pages are big: a large catalog
+     * costs a handful of requests.
+     *
+     * @return array<int, array<string, mixed>>
+     */
+    public function getProductReferences(): array
+    {
+        return $this->paginate('/products?display=[id,reference]&filter[active]=1&output_format=JSON', 1000);
+    }
+
+    /**
+     * @param list<int> $ids
+     *
+     * @return array<int, array<string, mixed>>
+     */
+    public function getProductsByIds(array $ids): array
+    {
+        return $ids === [] ? [] : $this->paginate('/products?display=full&filter[id]=' . self::idFilter($ids) . '&filter[active]=1&output_format=JSON');
+    }
+
+    /**
+     * @param list<int> $productIds
+     *
+     * @return array<int, array<string, mixed>>
+     */
+    public function getCombinationsByProductIds(array $productIds): array
+    {
+        return $productIds === [] ? [] : $this->paginate('/combinations?display=full&filter[id_product]=' . self::idFilter($productIds) . '&output_format=JSON');
+    }
+
+    /**
+     * @param list<int> $productIds
+     *
+     * @return array<int, array<string, mixed>>
+     */
+    public function getStockAvailablesByProductIds(array $productIds): array
+    {
+        return $productIds === [] ? [] : $this->paginate('/stock_availables?display=[id,id_product,id_product_attribute,quantity]&filter[id_product]=' . self::idFilter($productIds) . '&output_format=JSON');
+    }
+
+    /**
+     * @param list<int> $ids
+     *
+     * @return array<int, array<string, mixed>>
+     */
+    public function getCategoriesByIds(array $ids): array
+    {
+        return $ids === [] ? [] : $this->paginate('/categories?display=full&filter[id]=' . self::idFilter($ids) . '&output_format=JSON');
+    }
+
+    /**
+     * The webservice's "one of these values" filter: [1|2|3].
+     *
+     * @param list<int> $ids
+     */
+    private static function idFilter(array $ids): string
+    {
+        return '[' . implode('|', array_map('intval', $ids)) . ']';
+    }
+
+    /**
      * @return array<int, array<string, mixed>>
      */
     public function getCombinations(): array
@@ -278,11 +341,10 @@ class PrestaShopApiClient
     /**
      * @return array<int, array<string, mixed>>
      */
-    private function paginate(string $endpoint): array
+    private function paginate(string $endpoint, int $limit = 100): array
     {
         $results = [];
         $offset = 0;
-        $limit = 100;
 
         do {
             $url = sprintf(

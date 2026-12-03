@@ -169,11 +169,46 @@ can discard it too, instead of it waiting forever.
 
 ### Manual sync and the POS timer
 
-`POST /api/sync/now` uploads the due rows and then refreshes the catalog. The POS
-calls it every minute without a body flag: only rows whose `next_attempt_at` has
-come are sent, so the growing wait above applies while a POS is open. The header's
-sync button sends `{"manual": true}`, which first makes every `pending` row due
-(`OutboxSync::makePendingDue`) and so retries them all now.
+`POST /api/sync/now` uploads the due rows and then refreshes the stock (never the
+full catalog, which is the nightly `tpv:catalog:sync --full`). The POS calls it
+every minute without a body flag: only rows whose `next_attempt_at` has come are
+sent, so the growing wait above applies while a POS is open. The «Sincronizar
+ahora» buttons (header and Ajustes) send `{"manual": true}`, which first makes every
+`pending` row due (`OutboxSync::makePendingDue`) and so retries them all now.
+
+The manual call also imports the products PrestaShop has and `catalog_product`
+lacks (`CatalogSyncService::importMissingProducts`), before the stock refresh: it
+reads only `products?display=[id,reference]` (pages of 1000) to find them, leaves
+the generic free-item products out, and writes the new products with their
+combinations, attributes, stock, missing categories and authoritative prices with
+`INSERT IGNORE` only, never rewriting an existing row. It is not gated on the
+nightly sync (it runs even if that already ran today). The full sync, the stock
+sync and this import write only while holding one MySQL named lock
+(`CatalogWriteLock`, per database; row locks cannot order them on an empty
+catalog), always taken after their PrestaShop reads: the full sync waits up to
+120 s for it, the stock sync 10 s, a click 3 s. A click that cannot get it imports
+nothing and answers `new_products_busy: true` («Se está cargando el catálogo:
+vuelve a pulsar en unos minutos»); that click also skips the stock refresh
+(`stock_skipped_reason: "catalog_busy"`, not an error).
+
+The whole click has one deadline, counted from the start of the request so it ends
+within the hosting's 35 s: the import starts no PrestaShop request after 18 s
+(including the per-product price requests: a product whose prices do not all fit
+is not imported in that click and stays remaining), then waits at most 3 s for the
+lock and writes; the stock refresh only starts before 15 s and waits at most 3 s
+for the lock (`stock_skipped_reason: "click_deadline"` otherwise; the cron's minute
+job refreshes it). One call imports at most 50 products and 150 price requests; a
+product with more than 149 combinations never fits a click and is left to the
+nightly full load (`deferred`). An id the light read lists but the full read does
+not return is skipped and not counted as remaining; the next missing ids take its
+place. The response carries `new_products: {imported, remaining, deferred}` or a
+fixed Spanish `new_products_error` with `new_products_error_code` (`catalog_busy`,
+`import_failed`, `click_deadline`; the cause of a failure is logged on the server,
+never returned), while the upload and the stock refresh still happen. The till
+says «N productos nuevos traídos de PrestaShop», «Quedan N: vuelve a pulsar
+Sincronizar» when more remain and «N productos con muchas tallas o colores
+llegarán con la carga de la noche», also when the stock refresh failed. The timer
+call never imports anything.
 
 ### Stock of operations not uploaded yet
 

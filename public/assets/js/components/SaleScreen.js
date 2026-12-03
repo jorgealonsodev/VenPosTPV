@@ -305,19 +305,16 @@ const SaleScreen = {
 
         const syncingNow = Vue.ref(false);
 
-        /** Manual sync: uploads pending sales/refunds now and refreshes the catalog. */
+        /** Manual sync: uploads pending sales/refunds now, brings new products and refreshes the stock. */
         async function handleSyncNow() {
             if (syncingNow.value) return;
             syncingNow.value = true;
             try {
                 const response = await ApiClient.syncNow(true);
                 const data = (response && response.data) || {};
-                const uploaded = data.outbox ? data.outbox.uploaded : 0;
-                if (data.catalog_error) {
-                    notify('Sin conexión con PrestaShop: las ventas pendientes se subirán solas', 'var(--orange)');
-                } else {
-                    notify(uploaded > 0 ? 'Sincronizado: ' + uploaded + ' operaciones subidas' : 'Sincronizado', 'var(--primary)');
-                }
+                // The new products are reported even when the stock refresh failed.
+                const notice = ApiClient.syncNowNotice(data);
+                notify(notice.text, notice.warning ? 'var(--orange)' : 'var(--primary)');
                 useSession.refreshOutbox();
                 setTimeout(async () => {
                     try {

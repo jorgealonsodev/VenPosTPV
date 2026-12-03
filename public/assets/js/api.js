@@ -268,6 +268,40 @@ const ApiClient = (function () {
         // manual (the header button) retries every pending upload now; the POS timer
         // leaves it out so the growing wait between retries applies (PRD S4).
         syncNow: (manual = false) => request('/api/sync/now', { method: 'POST', body: JSON.stringify(manual === true ? { manual: true } : {}) }),
+        // The manual sync also brings the products created in PrestaShop that the till
+        // lacks, a bounded batch per click: what to tell the cashier ('' = nothing).
+        // new_products_error is always one of the server's fixed messages.
+        newProductsText: (data) => {
+            if (data && data.new_products_error) return String(data.new_products_error);
+            const report = (data && data.new_products) || {};
+            const imported = Number(report.imported || 0);
+            const remaining = Number(report.remaining || 0);
+            const deferred = Number(report.deferred || 0);
+            const parts = [];
+            if (imported > 0) {
+                parts.push(imported === 1 ? '1 producto nuevo traído de PrestaShop' : imported + ' productos nuevos traídos de PrestaShop');
+            }
+            if (remaining > 0) {
+                parts.push(imported > 0 ? 'Quedan ' + remaining + ': vuelve a pulsar Sincronizar' : 'Quedan ' + remaining + ' productos nuevos: vuelve a pulsar Sincronizar');
+            }
+            if (deferred > 0) {
+                parts.push(deferred === 1
+                    ? '1 producto con muchas tallas o colores llegará con la carga de la noche'
+                    : deferred + ' productos con muchas tallas o colores llegarán con la carga de la noche');
+            }
+            return parts.join('. ');
+        },
+        // The header button's notice after a manual sync: the uploads or the lost
+        // connection, then always the new products; orange when anything went wrong.
+        syncNowNotice: (data) => {
+            const d = data || {};
+            const uploaded = d.outbox ? Number(d.outbox.uploaded || 0) : 0;
+            const base = d.catalog_error
+                ? 'Sin conexión con PrestaShop: las ventas pendientes se subirán solas'
+                : (uploaded > 0 ? 'Sincronizado: ' + uploaded + ' operaciones subidas' : 'Sincronizado');
+            const products = ApiClient.newProductsText(d);
+            return { text: products ? base + '. ' + products : base, warning: Boolean(d.catalog_error || d.new_products_error) };
+        },
         terminalGet: (id) => request('/api/terminal/' + encodeURIComponent(id), { method: 'GET' }),
         terminalUpdate: (id, body) => request('/api/terminal/' + encodeURIComponent(id), { method: 'PUT', body: JSON.stringify(body) }),
         openDrawer: () => request('/api/drawer/open', { method: 'POST' }),

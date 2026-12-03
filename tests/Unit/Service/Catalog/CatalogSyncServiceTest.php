@@ -22,8 +22,33 @@ final class CatalogSyncServiceTest extends TestCase
         $conn = $this->createMock(Connection::class);
         $conn->method('executeStatement')->willReturn(1);
         $conn->method('isTransactionActive')->willReturn(true);
+        $conn->method('fetchOne')->willReturnCallback(self::lockAnswer());
 
         return $conn;
+    }
+
+    /**
+     * fetchOne of a connection whose catalog write lock (CatalogWriteLock) is free,
+     * and with these generic free-item products set up.
+     *
+     * @param list<string> $events gets 'lock' and 'unlock'
+     */
+    private static function lockAnswer(?string $genericProducts = null, ?array &$events = null): \Closure
+    {
+        return static function (string $sql, array $params = []) use ($genericProducts, &$events): mixed {
+            if (str_contains($sql, 'GET_LOCK')) {
+                $events[] = 'lock';
+
+                return 1;
+            }
+            if (str_contains($sql, 'RELEASE_LOCK')) {
+                $events[] = 'unlock';
+
+                return 1;
+            }
+
+            return $params === ['free_item.ps_products'] && $genericProducts !== null ? $genericProducts : false;
+        };
     }
 
     private function createMockApiClient(): PrestaShopApiClient
@@ -78,6 +103,7 @@ final class CatalogSyncServiceTest extends TestCase
         $conn = $this->createMock(Connection::class);
         $conn->method('executeStatement')->willReturn(1);
         $conn->method('isTransactionActive')->willReturnCallback(static fn (): bool => \in_array('begin', $calls, true));
+        $conn->method('fetchOne')->willReturnCallback(self::lockAnswer(null, $calls));
         $conn->method('close')->willReturnCallback(static function () use (&$calls): void {
             $calls[] = 'close';
         });
@@ -99,7 +125,7 @@ final class CatalogSyncServiceTest extends TestCase
 
         (new CatalogSyncService($apiClient, $conn, $this->createMockSyncLogRepo()))->syncAll();
 
-        $this->assertSame(['remote', 'close', 'begin'], $calls);
+        $this->assertSame(['remote', 'close', 'lock', 'begin'], \array_slice($calls, 0, 4), 'the write lock is taken on the new connection');
     }
 
     public function testSyncAllKeepsTheConnectionOfACallerThatIsInsideATransaction(): void
@@ -268,11 +294,12 @@ final class CatalogSyncServiceTest extends TestCase
     /**
      * Records every statement so a test can assert which column values are written.
      */
-    private function createCapturingConnection(): Connection
+    private function createCapturingConnection(?string $genericProducts = null): Connection
     {
         $this->capturedStatements = [];
         $conn = $this->createMock(Connection::class);
         $conn->method('isTransactionActive')->willReturn(true);
+        $conn->method('fetchOne')->willReturnCallback(self::lockAnswer($genericProducts));
         $conn->method('executeStatement')
             ->willReturnCallback(function (string $sql, array $params = []): int {
                 $this->capturedStatements[] = ['sql' => $sql, 'params' => $params];
@@ -402,6 +429,7 @@ final class CatalogSyncServiceTest extends TestCase
         $conn = $this->createMock(Connection::class);
         $conn->method('isTransactionActive')->willReturn(true);
         $conn->method('executeStatement')->willReturn(1);
+        $conn->method('fetchOne')->willReturnCallback(self::lockAnswer());
         $conn->method('beginTransaction')->willReturnCallback(function () use (&$events): void {
             $events[] = 'begin';
         });
@@ -431,12 +459,7 @@ final class CatalogSyncServiceTest extends TestCase
     /** A shop where the free item setup created 22 (21 %) and 23 (10 %, reference only). */
     private function createConnectionWithGenericProducts(): Connection
     {
-        $conn = $this->createCapturingConnection();
-        $conn->method('fetchOne')->willReturnCallback(static fn (string $sql, array $params = []): mixed => $params === ['free_item.ps_products']
-            ? json_encode(['21.00' => ['id_product' => 22, 'slots' => ['1' => 2201, '2' => 2202]]])
-            : false);
-
-        return $conn;
+        return $this->createCapturingConnection(json_encode(['21.00' => ['id_product' => 22, 'slots' => ['1' => 2201, '2' => 2202]]], \JSON_THROW_ON_ERROR));
     }
 
     /** docs/prd/articulo-libre.md, A5.2 and criterion 11: never in catalog_product nor the search. */
@@ -587,5 +610,103 @@ final class CatalogSyncServiceTest extends TestCase
 
         // Columns: category (id, name, …); product (id, name, …); attribute (combination_id, group_name, attribute_name, color).
         return [$category[1] ?? null, $productRow[1] ?? null, $attribute[1] ?? null, $attribute[2] ?? null];
+    }
+
+    /**
+     * The full, the stock sync and the import of missing products share one write
+     * lock (CatalogWriteLock): row locks cannot order them on an empty catalog.
+     * The syncs hold it only while writing and always give it back.
+     */
+    public function testBothSyncsWriteInsideTheCatalogLockAndReleaseIt(): void
+    {
+        foreach (['syncAll', 'syncStock'] as $method) {
+            $events = [];
+            $conn = $this->createMock(Connection::class);
+            $conn->method('isTransactionActive')->willReturnCallback(static fn (): bool => \in_array('begin', $events, true) && !\in_array('commit', $events, true));
+            $conn->method('fetchOne')->willReturnCallback(self::lockAnswer(null, $events));
+            $conn->method('beginTransaction')->willReturnCallback(static function () use (&$events): bool {
+                $events[] = 'begin';
+
+                return true;
+            });
+            $conn->method('commit')->willReturnCallback(static function () use (&$events): bool {
+                $events[] = 'commit';
+
+                return true;
+            });
+            $conn->method('executeStatement')->willReturn(1);
+            $apiClient = $this->createMockApiClient();
+            $apiClient->method('getStockAvailables')->willReturnCallback(static function () use (&$events): array {
+                $events[] = 'remote';
+
+                return [];
+            });
+
+            (new CatalogSyncService($apiClient, $conn, $this->createMockSyncLogRepo()))->{$method}();
+
+            $this->assertSame(['remote', 'lock', 'begin', 'commit', 'unlock'], $events, $method . ': PrestaShop is read before the lock');
+        }
+    }
+
+    public function testASyncThatCannotTakeTheCatalogLockWritesNothing(): void
+    {
+        foreach (['syncAll', 'syncStock'] as $method) {
+            $conn = $this->createMock(Connection::class);
+            $conn->method('fetchOne')->willReturnCallback(static fn (string $sql): mixed => str_contains($sql, 'GET_LOCK') ? 0 : false);
+            $conn->expects($this->never())->method('beginTransaction');
+            $conn->expects($this->never())->method('executeStatement');
+            $apiClient = $this->createMockApiClient();
+            $apiClient->method('getStockAvailables')->willReturn([]);
+
+            try {
+                (new CatalogSyncService($apiClient, $conn, $this->createMockSyncLogRepo()))->{$method}();
+                $this->fail($method . ' must fail while the lock is busy');
+            } catch (CatalogSyncException $e) {
+                $this->assertInstanceOf(\VenPosTPV\Service\Catalog\Exception\CatalogWriteBusyException::class, $e->getPrevious());
+            }
+        }
+    }
+
+    public function testAFailedWriteStillReleasesTheCatalogLock(): void
+    {
+        $events = [];
+        $conn = $this->createMock(Connection::class);
+        $conn->method('isTransactionActive')->willReturn(true);
+        $conn->method('fetchOne')->willReturnCallback(self::lockAnswer(null, $events));
+        $conn->method('executeStatement')->willThrowException(new \RuntimeException('disk full'));
+        $apiClient = $this->createMockApiClient();
+        $apiClient->method('getStockAvailables')->willReturn([]);
+
+        try {
+            (new CatalogSyncService($apiClient, $conn, $this->createMockSyncLogRepo()))->syncStock();
+            $this->fail('the write fails');
+        } catch (CatalogSyncException) {
+        }
+
+        $this->assertSame(['lock', 'unlock'], $events);
+    }
+
+    /** The manual click passes a short wait; the cron and the timer keep the default. */
+    public function testTheStockSyncWaitsForTheCatalogLockAsLongAsItIsTold(): void
+    {
+        $waits = [];
+        $conn = $this->createMock(Connection::class);
+        $conn->method('isTransactionActive')->willReturn(true);
+        $conn->method('executeStatement')->willReturn(1);
+        $conn->method('fetchOne')->willReturnCallback(static function (string $sql, array $params = []) use (&$waits): mixed {
+            if (str_contains($sql, 'GET_LOCK')) {
+                $waits[] = $params[0];
+            }
+
+            return 1;
+        });
+        $apiClient = $this->createMockApiClient();
+        $apiClient->method('getStockAvailables')->willReturn([]);
+        $service = new CatalogSyncService($apiClient, $conn, $this->createMockSyncLogRepo());
+
+        $service->syncStock();
+        $service->syncStock(2);
+
+        $this->assertSame([CatalogSyncService::STOCK_LOCK_WAIT_SECONDS, 2], $waits);
     }
 }

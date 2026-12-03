@@ -27,7 +27,7 @@ El paquete `venpostpv-hosting.zip` lleva el TPV con sus dependencias y un instal
    | Cuándo | Qué hace |
    |---|---|
    | Cada minuto | Sube las ventas, devoluciones y clientes nuevos a PrestaShop, limpia el historial de impresión y completa los pasos pendientes de la instalación o de una actualización (`tpv:sync:outbox`, ver [Actualizar el TPV](#actualizar-el-tpv)). Actualiza el stock desde PrestaShop (`tpv:catalog:sync --stock-only`). |
-   | Cada noche, desde las 03:00 | Catálogo completo: productos, categorías, precios, fotos y colores de las tallas/colores (`tpv:catalog:sync --full`). |
+   | Cada noche, desde las 03:00 | Catálogo completo: productos, categorías, precios, fotos y colores de las tallas/colores (`tpv:catalog:sync --full`). Un producto creado en PrestaShop durante el día no hace falta esperarlo: el botón **Sincronizar ahora** del TPV lo trae al momento, sin tocar lo que el TPV ya tiene (como mucho 50 por pulsación; si quedan más, el aviso pide volver a pulsar). |
    | Cada noche, desde las 03:30 | Copia los clientes de PrestaShop al TPV (`tpv:customers:sync`). |
    | Cada noche, desde las 04:00 | Guarda una copia de la base de datos del TPV en la carpeta `backups/` y conserva las 7 más recientes (`tpv:backup:database`, ver [Copias de seguridad y restauración](#copias-de-seguridad-y-restauración)). |
 
