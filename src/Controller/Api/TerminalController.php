@@ -241,7 +241,13 @@ final class TerminalController
         }
 
         if (array_key_exists('ticket_logo', $body)) {
-            $fields['ticket_logo'] = $this->normalizeNullableText($body['ticket_logo']);
+            $logo = $this->normalizeNullableText($body['ticket_logo']);
+            // Only the formats every ticket shows (the PDF and the printer): any other
+            // image would be saved and then silently missing from the ticket.
+            if ($logo !== null && preg_match('#^data:image/(?:png|jpe?g);base64,[A-Za-z0-9+/=\s]+$#', $logo) !== 1) {
+                return new JsonResponse(['error' => 'El logo del ticket tiene que ser PNG o JPG: con otro formato no sale en el ticket'], Response::HTTP_UNPROCESSABLE_ENTITY);
+            }
+            $fields['ticket_logo'] = $logo;
         }
 
         if (array_key_exists('ticket_width_px', $body)) {
