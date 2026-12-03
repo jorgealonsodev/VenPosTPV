@@ -31,6 +31,7 @@ function testTheMessageSaysHowManyCameAndHowManyRemain() {
     assert.equal(text({ new_products: { imported: 0, remaining: 4 } }), 'Quedan 4 productos nuevos: vuelve a pulsar Sincronizar');
     assert.equal(text({ new_products: { imported: 0, remaining: 0 } }), '');
     assert.equal(text({ new_products_error: 'timeout' }), 'No se pudieron traer los productos nuevos de PrestaShop');
+    assert.equal(text({ new_products_error: 'Se está cargando el catálogo: vuelve a pulsar en unos minutos', new_products_busy: true }), 'Se está cargando el catálogo: vuelve a pulsar en unos minutos');
     assert.equal(text({}), '', 'the timer response has no report');
 }
 
@@ -53,7 +54,7 @@ function testThePageLoadsTheNewVersions() {
     for (const file of ['api.js', 'components/SaleScreen.js', 'components/SettingsModal.js']) {
         assert.ok(hasCacheVersionSince(page, file, '20261203'), file);
     }
-    assert.doesNotMatch(page, /js\/api\.js\?v=20261203-maintenance-v1"/);
+    assert.doesNotMatch(page, /js\/api\.js\?v=20261203-(maintenance|new-products)-v1"/);
     assert.doesNotMatch(page, /SaleScreen\.js\?v=20261119-gift-ticket-v1"/);
     assert.doesNotMatch(page, /SettingsModal\.js\?v=20261203-maintenance-v1"/);
 }

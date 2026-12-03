@@ -9,6 +9,7 @@ use Doctrine\DBAL\ArrayParameterType;
 use Doctrine\DBAL\Connection;
 use VenPosTPV\Service\Checkout\FreeItemSettingsStore;
 use VenPosTPV\Service\Catalog\Exception\CatalogSyncException;
+use VenPosTPV\Service\Catalog\Exception\CatalogWriteBusyException;
 use VenPosTPV\Service\PrestaShop\PrestaShopApiClient;
 use VenPosTPV\Service\Stock\PendingUploadStock;
 use VenPosTPV\Service\Sync\SyncLogRepository;
@@ -28,8 +29,21 @@ class CatalogSyncService
      */
     public const MISSING_PRODUCT_PRICE_REQUESTS_PER_SYNC = 150;
 
-    /** Seconds of PrestaShop reads after which one manual sync stops pricing more products. */
-    public const MISSING_PRODUCTS_SECONDS_PER_SYNC = 20;
+    /**
+     * Seconds of PrestaShop reads one manual sync may spend importing: no further
+     * read starts once they are spent. The click also uploads the outbox and may
+     * refresh the stock, within the hosting's 35 s.
+     */
+    public const MISSING_PRODUCTS_SECONDS_PER_SYNC = 15;
+
+    /** How long a click waits for CatalogWriteLock before giving up (it says so). */
+    public const IMPORT_LOCK_WAIT_SECONDS = 3;
+
+    /** How long the full sync (cron) waits for CatalogWriteLock. */
+    public const SYNC_LOCK_WAIT_SECONDS = 120;
+
+    /** How long the stock sync (cron, the POS timer) waits for CatalogWriteLock. */
+    public const STOCK_LOCK_WAIT_SECONDS = 10;
 
     public function __construct(
         private readonly PrestaShopApiClient $apiClient,
@@ -79,6 +93,7 @@ class CatalogSyncService
             $this->connection->close();
         }
 
+        $lock = $this->acquireWriteLock(self::SYNC_LOCK_WAIT_SECONDS);
         $this->connection->beginTransaction();
 
         try {
@@ -134,7 +149,28 @@ class CatalogSyncService
                 $this->connection->rollBack();
             }
             throw CatalogSyncException::fromPrevious($e);
+        } finally {
+            $lock->release();
         }
+    }
+
+    /**
+     * @throws CatalogSyncException wrapping CatalogWriteBusyException when another
+     *                              catalog write still holds the lock
+     */
+    private function acquireWriteLock(int $seconds): CatalogWriteLock
+    {
+        $lock = new CatalogWriteLock($this->connection);
+        try {
+            $acquired = $lock->acquire($seconds);
+        } catch (\Throwable $e) {
+            throw CatalogSyncException::fromPrevious($e);
+        }
+        if (!$acquired) {
+            throw CatalogSyncException::fromPrevious(CatalogWriteBusyException::after($seconds));
+        }
+
+        return $lock;
     }
 
     /**
@@ -152,8 +188,10 @@ class CatalogSyncService
      *
      * @return array{imported: int, remaining: int}
      *
-     * @throws CatalogSyncException when PrestaShop cannot be read or the write fails;
-     *                              nothing is written then
+     * @throws CatalogSyncException       when PrestaShop cannot be read or the write fails;
+     *                                    nothing is written then
+     * @throws CatalogWriteBusyException when another catalog write keeps CatalogWriteLock
+     *                                    longer than IMPORT_LOCK_WAIT_SECONDS
      */
     public function importMissingProducts(): array
     {
@@ -174,17 +212,34 @@ class CatalogSyncService
             sort($missing);
             $batch = \array_slice($missing, 0, self::MISSING_PRODUCTS_PER_SYNC);
 
+            // Every read starts only within the time budget; once it is spent the
+            // click stops before writing and reports the products as remaining.
+            $nothingYet = ['imported' => 0, 'remaining' => \count($missing)];
             $products = $this->apiClient->getProductsByIds($batch);
+            if ($this->budgetSpent($startedAt)) {
+                return $nothingYet;
+            }
             $combinations = $this->apiClient->getCombinationsByProductIds($batch);
             [$products, $combinations] = $this->withoutGenericFreeItemProducts($products, $combinations, []);
-            [$products, $combinations, $prices] = $this->priceWithinBudget($products, $combinations, $startedAt);
-            $productIds = array_map(static fn (array $p): int => (int) $p['id'], $products);
-            $stockAvailables = $productIds === [] ? [] : $this->withoutGenericFreeItemProducts([], [], $this->apiClient->getStockAvailablesByProductIds($productIds))[2];
-            $stockAvailables = array_values(array_filter($stockAvailables, static fn (array $s): bool => \in_array((int) ($s['id_product'] ?? 0), $productIds, true)));
+            $batchIds = array_map(static fn (array $p): int => (int) $p['id'], $products);
+            if ($batchIds === []) {
+                return $nothingYet;
+            }
+            if ($this->budgetSpent($startedAt)) {
+                return $nothingYet;
+            }
+            $stockAvailables = $this->withoutGenericFreeItemProducts([], [], $this->apiClient->getStockAvailablesByProductIds($batchIds))[2];
 
             $valueMap = [];
             if ($combinations !== []) {
-                $valueMap = self::optionValueMap($this->apiClient->getProductOptions(), $this->apiClient->getProductOptionValues());
+                if ($this->budgetSpent($startedAt)) {
+                    return $nothingYet;
+                }
+                $options = $this->apiClient->getProductOptions();
+                if ($this->budgetSpent($startedAt)) {
+                    return $nothingYet;
+                }
+                $valueMap = self::optionValueMap($options, $this->apiClient->getProductOptionValues());
             }
 
             $categoryIds = array_values(array_unique(array_filter(array_map(static fn (array $p): int => (int) ($p['id_category_default'] ?? 0), $products))));
@@ -195,7 +250,16 @@ class CatalogSyncService
             ));
             $newCategoryIds = array_values(array_diff($categoryIds, $knownCategories));
             sort($newCategoryIds);
+            if ($newCategoryIds !== [] && $this->budgetSpent($startedAt)) {
+                return $nothingYet;
+            }
             $categories = $newCategoryIds === [] ? [] : $this->apiClient->getCategoriesByIds($newCategoryIds);
+
+            // The prices last: they stop at the budget, and only the priced products
+            // (always the first one, whole, however many combinations it has) are kept.
+            [$products, $combinations, $prices] = $this->priceWithinBudget($products, $combinations, $startedAt);
+            $productIds = array_map(static fn (array $p): int => (int) $p['id'], $products);
+            $stockAvailables = array_values(array_filter($stockAvailables, static fn (array $s): bool => \in_array((int) ($s['id_product'] ?? 0), $productIds, true)));
         } catch (CatalogSyncException $e) {
             throw $e;
         } catch (\Throwable $e) {
@@ -207,16 +271,22 @@ class CatalogSyncService
         if (!$this->connection->isTransactionActive()) {
             $this->connection->close();
         }
+
+        // The same lock as the full and the stock sync, so the writes never
+        // interleave (they deadlocked on an empty catalog). A click waits only a
+        // few seconds: while the full sync writes, it imports nothing and says so.
+        $lock = new CatalogWriteLock($this->connection);
+        try {
+            $acquired = $lock->acquire(self::IMPORT_LOCK_WAIT_SECONDS);
+        } catch (\Throwable $e) {
+            throw CatalogSyncException::fromPrevious($e);
+        }
+        if (!$acquired) {
+            throw CatalogWriteBusyException::after(self::IMPORT_LOCK_WAIT_SECONDS);
+        }
         $this->connection->beginTransaction();
 
         try {
-            // The full and stock syncs start their write by emptying catalog_stock
-            // (DELETE, not TRUNCATE: it stays inside their transaction). Locking a
-            // catalog_stock row first makes this import wait for a sync already
-            // writing, or a sync wait for this import, instead of interleaving: no
-            // deadlock, and a product the sync also wrote is then simply skipped.
-            $this->connection->fetchOne('SELECT 1 FROM catalog_stock ORDER BY id_product, id_product_attribute LIMIT 1 FOR UPDATE');
-
             $this->batchInsert('catalog_category', $categories, self::categoryRowMapper(), true);
 
             // A product is written only by whoever inserts its row: another click or
@@ -245,6 +315,8 @@ class CatalogSyncService
                 $this->connection->rollBack();
             }
             throw $e instanceof CatalogSyncException ? $e : CatalogSyncException::fromPrevious($e);
+        } finally {
+            $lock->release();
         }
 
         return ['imported' => \count($imported), 'remaining' => $remaining];
@@ -278,7 +350,7 @@ class CatalogSyncService
             $productCombinations = $byProduct[$productId] ?? [];
             $cost = 1 + \count($productCombinations);
             $overBudget = $requests + $cost > self::MISSING_PRODUCT_PRICE_REQUESTS_PER_SYNC
-                || $this->now() - $startedAt > self::MISSING_PRODUCTS_SECONDS_PER_SYNC;
+                || $this->budgetSpent($startedAt);
             if ($kept !== [] && $overBudget) {
                 break;
             }
@@ -293,7 +365,17 @@ class CatalogSyncService
         return [$kept, $keptCombinations, $prices];
     }
 
-    /** Seconds, for the time budget of importMissingProducts; tests override it. */
+    /** @phpstan-impure the clock moves between calls */
+    private function budgetSpent(float $startedAt): bool
+    {
+        return $this->now() - $startedAt > self::MISSING_PRODUCTS_SECONDS_PER_SYNC;
+    }
+
+    /**
+     * Seconds, for the time budget of importMissingProducts; tests override it.
+     *
+     * @phpstan-impure
+     */
     protected function now(): float
     {
         return microtime(true);
@@ -502,12 +584,20 @@ class CatalogSyncService
      */
     public function syncStock(): array
     {
+        // Read before the write lock and transaction, like the full sync: the lock is
+        // held only while writing.
+        try {
+            $stockAvailables = $this->withoutGenericFreeItemProducts([], [], $this->apiClient->getStockAvailables())[2];
+        } catch (\Throwable $e) {
+            throw CatalogSyncException::fromPrevious($e);
+        }
+
+        $lock = $this->acquireWriteLock(self::STOCK_LOCK_WAIT_SECONDS);
         $this->connection->beginTransaction();
 
         try {
             $this->truncateTable('catalog_stock');
 
-            $stockAvailables = $this->withoutGenericFreeItemProducts([], [], $this->apiClient->getStockAvailables())[2];
             // Read after catalog_stock is locked by the DELETE above, in the same
             // transaction, so a checkout either committed before (its sale is counted
             // here) or waits and decrements the new rows afterwards.
@@ -533,6 +623,8 @@ class CatalogSyncService
                 $this->connection->rollBack();
             }
             throw CatalogSyncException::fromPrevious($e);
+        } finally {
+            $lock->release();
         }
     }
 

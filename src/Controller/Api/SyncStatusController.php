@@ -10,6 +10,7 @@ use Symfony\Component\HttpFoundation\Response;
 use Symfony\Component\HttpKernel\Attribute\AsController;
 use Symfony\Component\Routing\Attribute\Route;
 use VenPosTPV\Service\Catalog\CatalogSyncService;
+use VenPosTPV\Service\Catalog\Exception\CatalogWriteBusyException;
 use VenPosTPV\Service\Sync\OutboxSync;
 use VenPosTPV\Service\Sync\StockPushService;
 use VenPosTPV\Service\Sync\SyncStatusService;
@@ -17,6 +18,16 @@ use VenPosTPV\Service\Sync\SyncStatusService;
 #[AsController]
 class SyncStatusController
 {
+    /**
+     * A manual click that has run this long skips the stock refresh (reading every
+     * stock row): the cron refreshes it every minute, and the request must stay
+     * within the hosting's 35 s.
+     */
+    public const STOCK_REFRESH_DEADLINE_SECONDS = 15;
+
+    /** What the till says when the catalog is being written by another sync. */
+    public const CATALOG_BUSY_MESSAGE = 'Se está cargando el catálogo: vuelve a pulsar en unos minutos';
+
     public function __construct(
         private readonly SyncStatusService $syncStatusService,
         private readonly CatalogSyncService $catalogSyncService,
@@ -62,6 +73,8 @@ class SyncStatusController
             return new JsonResponse(['error' => 'Unauthorized'], Response::HTTP_UNAUTHORIZED);
         }
 
+        $startedAt = $this->now();
+
         // Nothing below reads the session: free its lock now, so the till's other
         // requests do not wait for PrestaShop.
         $session->save();
@@ -85,21 +98,29 @@ class SyncStatusController
         // every open POS). First, so the stock refresh below covers them too.
         $newProducts = null;
         $newProductsError = null;
+        $newProductsBusy = false;
         if ($manual) {
             try {
                 $newProducts = $this->catalogSyncService->importMissingProducts();
+            } catch (CatalogWriteBusyException) {
+                $newProductsError = self::CATALOG_BUSY_MESSAGE;
+                $newProductsBusy = true;
             } catch (\Throwable $e) {
                 $newProductsError = $e->getMessage();
             }
         }
+        $stockSkipped = $manual && $this->now() - $startedAt > self::STOCK_REFRESH_DEADLINE_SECONDS;
 
         // Stock only. The full catalog asks PrestaShop for the price of every product
         // and combination, which takes minutes on a real shop: run from the browser
         // every minute it filled every PHP worker and hung the TPV. It is the nightly
         // task (tpv:catalog:sync --full).
+        $counts = null;
+        $catalogError = null;
         try {
-            $counts = $this->catalogSyncService->syncStock();
-            $catalogError = null;
+            if (!$stockSkipped) {
+                $counts = $this->catalogSyncService->syncStock();
+            }
         } catch (\Throwable $e) {
             if ($this->outboxSync === null) {
                 throw $e;
@@ -116,9 +137,17 @@ class SyncStatusController
         if ($manual) {
             $data['new_products'] = $newProducts;
             $data['new_products_error'] = $newProductsError;
+            $data['new_products_busy'] = $newProductsBusy;
+            $data['stock_skipped'] = $stockSkipped;
         }
 
         return new JsonResponse(['data' => $data]);
+    }
+
+    /** Seconds, for the click's time limit; tests override it. */
+    protected function now(): float
+    {
+        return microtime(true);
     }
 
     private function isManual(Request $request): bool

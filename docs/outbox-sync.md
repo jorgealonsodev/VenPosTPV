@@ -182,10 +182,16 @@ reads only `products?display=[id,reference]` (pages of 1000) to find them, leave
 the generic free-item products out, and writes the new products with their
 combinations, attributes, stock, missing categories and authoritative prices with
 `INSERT IGNORE` only, never rewriting an existing row. It is not gated on the
-nightly sync (it runs even if that already ran today or is running); its write
-first locks a `catalog_stock` row, so it waits for a full or stock sync that is
-writing (or makes it wait) instead of interleaving. One call imports at most 50
-products, 150 price requests and about 20 s of reads; the response carries
+nightly sync (it runs even if that already ran today). The full sync, the stock
+sync and this import write only while holding one MySQL named lock
+(`CatalogWriteLock`, per database; row locks cannot order them on an empty
+catalog), always taken after their PrestaShop reads: the full sync waits up to
+120 s for it, the stock sync 10 s, a click 3 s. A click that cannot get it imports
+nothing and answers `new_products_busy: true` («Se está cargando el catálogo:
+vuelve a pulsar en unos minutos»). One call imports at most 50 products and 150
+price requests (the first product always whole, whatever its combinations), and
+starts no PrestaShop read after 15 s; a click that has run more than 15 s leaves
+the stock refresh to the cron (`stock_skipped: true`). The response carries
 `new_products: {imported, remaining}` (or `new_products_error`, while the upload
 and the stock refresh still happen) and the till says «N productos nuevos traídos
 de PrestaShop» and, when more remain, «Quedan N: vuelve a pulsar Sincronizar». The

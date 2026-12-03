@@ -325,4 +325,59 @@ class SyncStatusControllerTest extends TestCase
 
         $this->assertSame(Response::HTTP_OK, $response->getStatusCode());
     }
+
+    /**
+     * The full sync (a fresh install's first load) is writing the catalog: the click
+     * does not fail, it says to press again in a few minutes.
+     */
+    public function testWhileTheCatalogIsBeingWrittenTheClickSaysToPressAgainLater(): void
+    {
+        $catalog = $this->createMock(CatalogSyncService::class);
+        $catalog->method('importMissingProducts')->willThrowException(\VenPosTPV\Service\Catalog\Exception\CatalogWriteBusyException::after(3));
+        $catalog->expects($this->once())->method('syncStock')->willReturn(['stock' => 4]);
+        $controller = new SyncStatusController($this->createMock(SyncStatusService::class), $catalog, $this->createMock(StockPushService::class), $this->outbox(1));
+
+        $data = json_decode((string) $controller->syncNow($this->requestWithUser(5, ['manual' => true]))->getContent(), true, 512, JSON_THROW_ON_ERROR)['data'];
+
+        $this->assertNull($data['new_products']);
+        $this->assertSame('Se está cargando el catálogo: vuelve a pulsar en unos minutos', $data['new_products_error']);
+        $this->assertTrue($data['new_products_busy']);
+        $this->assertSame(1, $data['outbox']['uploaded']);
+        $this->assertSame(['stock' => 4], $data['counts']);
+    }
+
+    /**
+     * A click that already spent its time (slow shop, many new products) leaves the
+     * stock to the cron's minute job instead of reading every stock row now, so the
+     * request stays within the hosting's 35 s.
+     */
+    public function testAClickThatSpentItsTimeLeavesTheStockRefreshToTheCron(): void
+    {
+        $clock = 1000.0;
+        $catalog = $this->createMock(CatalogSyncService::class);
+        $catalog->method('importMissingProducts')->willReturnCallback(static function () use (&$clock): array {
+            $clock += SyncStatusController::STOCK_REFRESH_DEADLINE_SECONDS + 1;
+
+            return ['imported' => 50, 'remaining' => 3];
+        });
+        $catalog->expects($this->never())->method('syncStock');
+        $controller = new class($this->createMock(SyncStatusService::class), $catalog, $this->createMock(StockPushService::class), $this->outbox(), $clock) extends SyncStatusController {
+            public function __construct(SyncStatusService $status, CatalogSyncService $catalog, StockPushService $push, OutboxSync $outbox, private float &$clock)
+            {
+                parent::__construct($status, $catalog, $push, $outbox);
+            }
+
+            protected function now(): float
+            {
+                return $this->clock;
+            }
+        };
+
+        $data = json_decode((string) $controller->syncNow($this->requestWithUser(5, ['manual' => true]))->getContent(), true, 512, JSON_THROW_ON_ERROR)['data'];
+
+        $this->assertSame(['imported' => 50, 'remaining' => 3], $data['new_products']);
+        $this->assertNull($data['counts']);
+        $this->assertTrue($data['stock_skipped']);
+        $this->assertNull($data['catalog_error']);
+    }
 }

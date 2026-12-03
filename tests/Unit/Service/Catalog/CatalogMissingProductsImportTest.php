@@ -31,7 +31,7 @@ final class CatalogMissingProductsImportTest extends TestCase
      * @param list<int> $insertedMeanwhile product ids another sync writes first (INSERT IGNORE affects 0 rows)
      * @param array<string, mixed>|null $genericProducts free_item.ps_products setting
      */
-    private function connection(array $localProductIds, array $localCategoryIds = [], array $insertedMeanwhile = [], ?array $genericProducts = null): Connection&MockObject
+    private function connection(array $localProductIds, array $localCategoryIds = [], array $insertedMeanwhile = [], ?array $genericProducts = null, bool $lockFree = true): Connection&MockObject
     {
         $this->statements = [];
         $this->events = [];
@@ -62,10 +62,15 @@ final class CatalogMissingProductsImportTest extends TestCase
 
             return [];
         });
-        $conn->method('fetchOne')->willReturnCallback(function (string $sql, array $params = []) use ($genericProducts): mixed {
-            if (str_contains($sql, 'FOR UPDATE')) {
+        $conn->method('fetchOne')->willReturnCallback(function (string $sql, array $params = []) use ($genericProducts, $lockFree): mixed {
+            if (str_contains($sql, 'GET_LOCK')) {
                 $this->events[] = 'lock';
                 $this->statements[] = ['sql' => $sql, 'params' => $params];
+
+                return $lockFree ? 1 : 0;
+            }
+            if (str_contains($sql, 'RELEASE_LOCK')) {
+                $this->events[] = 'unlock';
 
                 return 1;
             }
@@ -177,8 +182,9 @@ final class CatalogMissingProductsImportTest extends TestCase
                 $this->assertStringStartsWith('INSERT IGNORE', $statement['sql']);
             }
         }
-        $this->assertSame(['begin', 'lock'], \array_slice($this->events, 0, 2), 'the write starts by taking the catalog lock');
-        $this->assertSame('commit', end($this->events));
+        $this->assertSame(['lock', 'begin'], \array_slice($this->events, 0, 2), 'the write starts by taking the catalog lock');
+        $this->assertSame(['commit', 'unlock'], \array_slice($this->events, -2));
+        $this->assertSame([CatalogSyncService::IMPORT_LOCK_WAIT_SECONDS], $this->statements[0]['params'], 'a click waits only a few seconds');
     }
 
     public function testAnExistingCategoryIsNotAskedForAgain(): void
@@ -355,6 +361,7 @@ final class CatalogMissingProductsImportTest extends TestCase
         $conn->method('isTransactionActive')->willReturnCallback(static function () use (&$active): bool {
             return $active;
         });
+        $conn->method('fetchOne')->willReturnCallback(static fn (string $sql): mixed => str_contains($sql, 'GET_LOCK') ? 1 : false);
         $conn->method('executeStatement')->willThrowException(new \RuntimeException('Lock wait timeout exceeded'));
         $conn->expects($this->once())->method('rollBack');
         $conn->expects($this->never())->method('commit');
@@ -401,5 +408,59 @@ final class CatalogMissingProductsImportTest extends TestCase
 
         $this->assertSame(['imported' => 2, 'remaining' => 1], $service->importMissingProducts());
         $this->assertSame([2, 3], $this->writtenIds('catalog_product'));
+    }
+
+    /**
+     * The full sync (a fresh install's first load) or another click is writing: the
+     * click does not wait long nor fail the sync; it imports nothing and says so.
+     */
+    public function testWhileAnotherCatalogWriteRunsTheClickImportsNothing(): void
+    {
+        $conn = $this->connection(localProductIds: [], localCategoryIds: [6], lockFree: false);
+        $conn->expects($this->never())->method('beginTransaction');
+        $conn->expects($this->never())->method('executeStatement');
+        $api = $this->createMock(PrestaShopApiClient::class);
+        $api->method('getProductReferences')->willReturn([['id' => 2, 'reference' => 'A']]);
+        $api->method('getProductsByIds')->willReturn(self::products(2));
+        $api->method('getCombinationsByProductIds')->willReturn([]);
+        $api->method('getStockAvailablesByProductIds')->willReturn([]);
+
+        $this->expectException(\VenPosTPV\Service\Catalog\Exception\CatalogWriteBusyException::class);
+        $this->service($api, $conn)->importMissingProducts();
+    }
+
+    /**
+     * The time budget covers every read of the click, not only the prices: once it
+     * is spent no further read starts and the products are reported as remaining.
+     */
+    public function testNoReadStartsOnceTheClickSpentItsTimeBudget(): void
+    {
+        $conn = $this->connection(localProductIds: [], localCategoryIds: []);
+        $conn->expects($this->never())->method('beginTransaction');
+        $clock = 1000.0;
+        $api = $this->createMock(PrestaShopApiClient::class);
+        $api->method('getProductReferences')->willReturn([['id' => 2, 'reference' => 'A'], ['id' => 3, 'reference' => 'B']]);
+        $api->method('getProductsByIds')->willReturn(self::products(2, 3));
+        $api->method('getCombinationsByProductIds')->willReturnCallback(static function () use (&$clock): array {
+            $clock += CatalogSyncService::MISSING_PRODUCTS_SECONDS_PER_SYNC + 1; // a very slow shop
+
+            return [['id' => 20, 'id_product' => 2, 'price' => '0']];
+        });
+        foreach (['getStockAvailablesByProductIds', 'getProductOptions', 'getProductOptionValues', 'getCategoriesByIds', 'getAuthoritativePrices'] as $method) {
+            $api->expects($this->never())->method($method);
+        }
+        $service = new class($api, $conn, $this->createMock(SyncLogRepository::class), $clock) extends CatalogSyncService {
+            public function __construct(PrestaShopApiClient $api, Connection $conn, SyncLogRepository $log, private float &$clock)
+            {
+                parent::__construct($api, $conn, $log);
+            }
+
+            protected function now(): float
+            {
+                return $this->clock;
+            }
+        };
+
+        $this->assertSame(['imported' => 0, 'remaining' => 2], $service->importMissingProducts());
     }
 }

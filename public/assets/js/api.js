@@ -271,6 +271,8 @@ const ApiClient = (function () {
         // The manual sync also brings the products created in PrestaShop that the till
         // lacks, a bounded batch per click: what to tell the cashier ('' = nothing).
         newProductsText: (data) => {
+            // The full sync is writing the catalog (new_products_busy): the server's own message.
+            if (data && data.new_products_busy) return 'Se está cargando el catálogo: vuelve a pulsar en unos minutos';
             if (data && data.new_products_error) return 'No se pudieron traer los productos nuevos de PrestaShop';
             const report = (data && data.new_products) || {};
             const imported = Number(report.imported || 0);
