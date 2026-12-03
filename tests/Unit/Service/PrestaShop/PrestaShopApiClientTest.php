@@ -531,4 +531,48 @@ final class PrestaShopApiClientTest extends TestCase
 
         $this->assertSame('PrestaShop API HTTP error 400: ' . $body, $this->httpErrorMessageFor($body, 400));
     }
+
+    /**
+     * The manual sync only needs to know which products exist: ids and references
+     * (to leave the generic free-item products out), in big pages so a large
+     * catalog costs a handful of light requests.
+     */
+    public function testProductReferencesAskOnlyForTheIdAndReferenceOfActiveProductsInBigPages(): void
+    {
+        $urls = [];
+        $http = new MockHttpClient(function (string $method, string $url) use (&$urls): MockResponse {
+            $urls[] = urldecode($url);
+
+            return $this->createJsonResponse(['products' => [['id' => 3, 'reference' => 'A'], ['id' => 9, 'reference' => 'TPV-LIBRE-21']]]);
+        });
+        $client = new PrestaShopApiClient('http://localhost/prestashop/api', 'TEST_API_KEY', $http);
+
+        $this->assertSame([['id' => 3, 'reference' => 'A'], ['id' => 9, 'reference' => 'TPV-LIBRE-21']], $client->getProductReferences());
+        $this->assertCount(1, $urls, 'a short page ends the read');
+        $this->assertStringContainsString('/api/products?display=[id,reference]&filter[active]=1', $urls[0]);
+        $this->assertStringContainsString('&limit=0,1000', $urls[0]);
+    }
+
+    public function testTheNewProductReadsFilterByTheGivenIds(): void
+    {
+        $urls = [];
+        $http = new MockHttpClient(function (string $method, string $url) use (&$urls): MockResponse {
+            $urls[] = urldecode($url);
+
+            return $this->createJsonResponse([]);
+        });
+        $client = new PrestaShopApiClient('http://localhost/prestashop/api', 'TEST_API_KEY', $http);
+
+        $this->assertSame([], $client->getProductsByIds([7, 12]));
+        $this->assertSame([], $client->getCombinationsByProductIds([7, 12]));
+        $this->assertSame([], $client->getStockAvailablesByProductIds([7, 12]));
+        $this->assertSame([], $client->getCategoriesByIds([4]));
+        $this->assertSame([], $client->getProductsByIds([]), 'no ids, no request');
+
+        $this->assertCount(4, $urls);
+        $this->assertStringContainsString('/api/products?display=full&filter[id]=[7|12]&filter[active]=1', $urls[0]);
+        $this->assertStringContainsString('/api/combinations?display=full&filter[id_product]=[7|12]', $urls[1]);
+        $this->assertStringContainsString('/api/stock_availables?display=[id,id_product,id_product_attribute,quantity]&filter[id_product]=[7|12]', $urls[2]);
+        $this->assertStringContainsString('/api/categories?display=full&filter[id]=[4]', $urls[3]);
+    }
 }

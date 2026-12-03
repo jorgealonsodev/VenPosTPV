@@ -106,6 +106,7 @@ class SyncStatusControllerTest extends TestCase
     {
         $catalog = $this->createMock(CatalogSyncService::class);
         $catalog->expects($this->never())->method('syncAll');
+        $catalog->expects($this->never())->method('importMissingProducts');
         $catalog->expects($this->once())->method('syncStock')->willReturn(['stock' => 7]);
         $controller = new SyncStatusController(
             $this->createMock(SyncStatusService::class),
@@ -179,6 +180,7 @@ class SyncStatusControllerTest extends TestCase
     {
         $catalog = $this->createMock(CatalogSyncService::class);
         $catalog->expects($this->never())->method('syncAll');
+        $catalog->expects($this->never())->method('importMissingProducts');
         $catalog->expects($this->once())->method('syncStock')->willReturn(['stock' => 1]);
         $outbox = $this->createMock(OutboxSync::class);
         $outbox->expects($this->never())->method('makePendingDue');
@@ -213,5 +215,114 @@ class SyncStatusControllerTest extends TestCase
         $controller->syncNow($this->requestWithUser(5, ['manual' => true]));
 
         $this->assertSame(['makePendingDue', 'run'], $calls);
+    }
+
+    private function outbox(int $uploaded = 0): OutboxSync
+    {
+        $outbox = $this->createMock(OutboxSync::class);
+        $outbox->method('run')->willReturn(['uploaded' => $uploaded, 'retried' => 0, 'incidents' => 0, 'recovered' => 0]);
+
+        return $outbox;
+    }
+
+    /**
+     * «Sincronizar ahora» brings the products created in PrestaShop that the till
+     * does not have yet, a bounded batch per click; never the full catalog.
+     */
+    public function testManualSyncImportsTheMissingProductsAndReportsHowManyRemain(): void
+    {
+        $calls = [];
+        $catalog = $this->createMock(CatalogSyncService::class);
+        $catalog->expects($this->never())->method('syncAll');
+        $catalog->expects($this->once())->method('importMissingProducts')->willReturnCallback(static function () use (&$calls): array {
+            $calls[] = 'import';
+
+            return ['imported' => 3, 'remaining' => 12];
+        });
+        $catalog->expects($this->once())->method('syncStock')->willReturnCallback(static function () use (&$calls): array {
+            $calls[] = 'stock';
+
+            return ['stock' => 9];
+        });
+        $controller = new SyncStatusController($this->createMock(SyncStatusService::class), $catalog, $this->createMock(StockPushService::class), $this->outbox(1));
+
+        $response = $controller->syncNow($this->requestWithUser(5, ['manual' => true]));
+
+        $data = json_decode((string) $response->getContent(), true, 512, JSON_THROW_ON_ERROR)['data'];
+        $this->assertSame(['imported' => 3, 'remaining' => 12], $data['new_products']);
+        $this->assertNull($data['new_products_error']);
+        $this->assertSame(['stock' => 9], $data['counts']);
+        $this->assertSame(1, $data['outbox']['uploaded']);
+        $this->assertSame(['import', 'stock'], $calls, 'the new products first, so the stock refresh covers them');
+    }
+
+    public function testManualSyncStillUploadsAndRefreshesTheStockWhenImportingTheNewProductsFails(): void
+    {
+        $catalog = $this->createMock(CatalogSyncService::class);
+        $catalog->method('importMissingProducts')->willThrowException(new \RuntimeException('PrestaShop timeout'));
+        $catalog->expects($this->once())->method('syncStock')->willReturn(['stock' => 4]);
+        $outbox = $this->createMock(OutboxSync::class);
+        $outbox->expects($this->once())->method('makePendingDue');
+        $outbox->expects($this->once())->method('run')->willReturn(['uploaded' => 2, 'retried' => 0, 'incidents' => 0, 'recovered' => 0]);
+        $controller = new SyncStatusController($this->createMock(SyncStatusService::class), $catalog, $this->createMock(StockPushService::class), $outbox);
+
+        $response = $controller->syncNow($this->requestWithUser(5, ['manual' => true]));
+
+        $this->assertSame(Response::HTTP_OK, $response->getStatusCode());
+        $data = json_decode((string) $response->getContent(), true, 512, JSON_THROW_ON_ERROR)['data'];
+        $this->assertSame(2, $data['outbox']['uploaded']);
+        $this->assertSame(['stock' => 4], $data['counts']);
+        $this->assertNull($data['catalog_error']);
+        $this->assertNull($data['new_products']);
+        $this->assertSame('PrestaShop timeout', $data['new_products_error']);
+    }
+
+    public function testManualSyncReleasesTheSessionBeforeAskingPrestaShopForNewProducts(): void
+    {
+        $request = $this->requestWithUser(5, ['manual' => true]);
+        $catalog = $this->createMock(CatalogSyncService::class);
+        $catalog->expects($this->once())->method('importMissingProducts')->willReturnCallback(function () use ($request): array {
+            $this->assertFalse($request->getSession()->isStarted(), 'the session must be saved and closed before the slow work');
+
+            return ['imported' => 0, 'remaining' => 0];
+        });
+        $catalog->method('syncStock')->willReturn(['stock' => 1]);
+        $controller = new SyncStatusController($this->createMock(SyncStatusService::class), $catalog, $this->createMock(StockPushService::class), $this->outbox());
+
+        $controller->syncNow($request);
+    }
+
+    public function testTheTimerResponseCarriesNoNewProductsReport(): void
+    {
+        $catalog = $this->createMock(CatalogSyncService::class);
+        $catalog->expects($this->never())->method('importMissingProducts');
+        $catalog->method('syncStock')->willReturn(['stock' => 1]);
+        $controller = new SyncStatusController($this->createMock(SyncStatusService::class), $catalog, $this->createMock(StockPushService::class), $this->outbox());
+
+        $data = json_decode((string) $controller->syncNow($this->requestWithUser(5, []))->getContent(), true, 512, JSON_THROW_ON_ERROR)['data'];
+
+        $this->assertArrayNotHasKey('new_products', $data);
+    }
+
+    /**
+     * Incident 23c4f4d: the POS timer calls /api/sync/now every minute from every
+     * open till. With the real service, the timer call asks PrestaShop for no
+     * product at all: only the stock.
+     */
+    #[\PHPUnit\Framework\Attributes\DataProvider('timerBodies')]
+    public function testTheTimerCallAsksPrestaShopForNoProduct(?array $body): void
+    {
+        $api = $this->createMock(\VenPosTPV\Service\PrestaShop\PrestaShopApiClient::class);
+        foreach (['getProductReferences', 'getProductsByIds', 'getProducts', 'getCombinationsByProductIds', 'getCombinations', 'getAuthoritativePrices', 'getCategories', 'getCategoriesByIds'] as $method) {
+            $api->expects($this->never())->method($method);
+        }
+        $api->expects($this->once())->method('getStockAvailables')->willReturn([]);
+        $connection = $this->createMock(\Doctrine\DBAL\Connection::class);
+        $catalog = new CatalogSyncService($api, $connection, $this->createMock(\VenPosTPV\Service\Sync\SyncLogRepository::class));
+        $controller = new SyncStatusController($this->createMock(SyncStatusService::class), $catalog, $this->createMock(StockPushService::class), $this->outbox());
+
+        $response = $controller->syncNow($this->requestWithUser(5, $body));
+
+        $this->assertSame(Response::HTTP_OK, $response->getStatusCode());
     }
 }

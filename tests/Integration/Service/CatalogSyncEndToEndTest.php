@@ -195,4 +195,62 @@ final class CatalogSyncEndToEndTest extends TestCase
         self::assertSame([['group_name' => 'Color', 'attribute_name' => 'Rojo', 'color' => '#E84C3D']], $combinations[11]['attributes']);
         self::assertSame([['group_name' => 'Talla', 'attribute_name' => '42/43', 'color' => null]], $combinations[12]['attributes']);
     }
+
+    /**
+     * «Sincronizar ahora» after a full sync that already ran today: the product
+     * created in PrestaShop since then arrives with its size, stock, category and
+     * price; the product the till had keeps its row as it was.
+     */
+    public function testTheManualSyncImportsOnlyTheMissingProductsEvenAfterTodaysFullSync(): void
+    {
+        if ($this->connection === null) {
+            $this->markTestSkipped('MySQL database not available for integration testing');
+        }
+
+        $this->connection->insert('catalog_category', ['id' => 2, 'name' => 'Ropa', 'id_parent' => 1, 'active' => 1]);
+        $this->connection->insert('catalog_product', ['id' => 1, 'name' => 'Local name', 'reference' => 'OLD', 'price' => 5.0, 'id_category_default' => 2, 'active' => 1]);
+        $this->connection->insert('catalog_stock', ['id_product' => 1, 'id_product_attribute' => 0, 'quantity' => 7, 'ps_stock_id' => 100]);
+        (new SyncLogRepository($this->connection))->upsert('catalog', 'inbound', new \DateTimeImmutable(), 1);
+
+        $urls = [];
+        $httpClient = new MockHttpClient(static function (string $method, string $url) use (&$urls): MockResponse {
+            $url = urldecode($url);
+            $urls[] = $url;
+            $body = match (true) {
+                str_contains($url, '/products?display=[id,reference]') => ['products' => [['id' => 1, 'reference' => 'OLD'], ['id' => 2, 'reference' => 'NEW'], ['id' => 9, 'reference' => 'TPV-LIBRE-21']]],
+                str_contains($url, '/products?display=full') => ['products' => [['id' => 2, 'name' => 'Gorro', 'reference' => 'NEW', 'ean13' => '', 'price' => '10.000000', 'id_category_default' => 3, 'active' => 1]]],
+                str_contains($url, '/combinations?') => ['combinations' => [['id' => 20, 'id_product' => 2, 'reference' => 'NEW-M', 'ean13' => '', 'price' => '0', 'associations' => ['product_option_values' => [['id' => 5]]]]]],
+                str_contains($url, '/product_options?') => ['product_options' => [['id' => 1, 'name' => 'Talla']]],
+                str_contains($url, '/product_option_values?') => ['product_option_values' => [['id' => 5, 'id_attribute_group' => 1, 'name' => 'M']]],
+                str_contains($url, '/stock_availables?') => ['stock_availables' => [['id' => 200, 'id_product' => 2, 'id_product_attribute' => 20, 'quantity' => 6]]],
+                str_contains($url, '/categories?') => ['categories' => [['id' => 3, 'name' => 'Gorros', 'id_parent' => 2, 'active' => 1]]],
+                default => ['product' => ['tpv_ttc' => '12.100000', 'tpv_net' => '10.000000']],
+            };
+
+            return new MockResponse(json_encode($body));
+        });
+        $syncService = new CatalogSyncService(
+            new PrestaShopApiClient('http://localhost/prestashop/api', 'TEST_KEY', $httpClient),
+            $this->connection,
+            new SyncLogRepository($this->connection),
+        );
+
+        self::assertSame(['imported' => 1, 'remaining' => 0], $syncService->importMissingProducts());
+
+        self::assertSame('Local name', $this->connection->fetchOne('SELECT name FROM catalog_product WHERE id = 1'));
+        self::assertSame(7, (int) $this->connection->fetchOne('SELECT quantity FROM catalog_stock WHERE id_product = 1'));
+        self::assertSame('Gorro', $this->connection->fetchOne('SELECT name FROM catalog_product WHERE id = 2'));
+        self::assertSame('12.100000', (string) $this->connection->fetchOne('SELECT price_ttc FROM catalog_product WHERE id = 2'));
+        self::assertSame(2, (int) $this->connection->fetchOne('SELECT id_product FROM catalog_combination WHERE id = 20'));
+        self::assertSame('M', $this->connection->fetchOne('SELECT attribute_name FROM catalog_combination_attribute WHERE combination_id = 20'));
+        self::assertSame(6, (int) $this->connection->fetchOne('SELECT quantity FROM catalog_stock WHERE id_product = 2 AND id_product_attribute = 20'));
+        self::assertSame('Gorros', $this->connection->fetchOne('SELECT name FROM catalog_category WHERE id = 3'));
+        self::assertSame(0, (int) $this->connection->fetchOne('SELECT COUNT(*) FROM catalog_product WHERE id = 9'), 'never the generic free-item product');
+
+        // A second click finds nothing missing: one light request, nothing written twice.
+        $urls = [];
+        self::assertSame(['imported' => 0, 'remaining' => 0], $syncService->importMissingProducts());
+        self::assertCount(1, $urls);
+        self::assertSame(1, (int) $this->connection->fetchOne('SELECT COUNT(*) FROM catalog_combination_attribute WHERE combination_id = 20'));
+    }
 }

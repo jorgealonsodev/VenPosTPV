@@ -268,6 +268,19 @@ const ApiClient = (function () {
         // manual (the header button) retries every pending upload now; the POS timer
         // leaves it out so the growing wait between retries applies (PRD S4).
         syncNow: (manual = false) => request('/api/sync/now', { method: 'POST', body: JSON.stringify(manual === true ? { manual: true } : {}) }),
+        // The manual sync also brings the products created in PrestaShop that the till
+        // lacks, a bounded batch per click: what to tell the cashier ('' = nothing).
+        newProductsText: (data) => {
+            if (data && data.new_products_error) return 'No se pudieron traer los productos nuevos de PrestaShop';
+            const report = (data && data.new_products) || {};
+            const imported = Number(report.imported || 0);
+            const remaining = Number(report.remaining || 0);
+            if (imported === 0) {
+                return remaining > 0 ? 'Quedan ' + remaining + ' productos nuevos: vuelve a pulsar Sincronizar' : '';
+            }
+            const text = imported === 1 ? '1 producto nuevo traído de PrestaShop' : imported + ' productos nuevos traídos de PrestaShop';
+            return remaining > 0 ? text + '. Quedan ' + remaining + ': vuelve a pulsar Sincronizar' : text;
+        },
         terminalGet: (id) => request('/api/terminal/' + encodeURIComponent(id), { method: 'GET' }),
         terminalUpdate: (id, body) => request('/api/terminal/' + encodeURIComponent(id), { method: 'PUT', body: JSON.stringify(body) }),
         openDrawer: () => request('/api/drawer/open', { method: 'POST' }),

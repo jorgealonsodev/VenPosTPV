@@ -169,11 +169,27 @@ can discard it too, instead of it waiting forever.
 
 ### Manual sync and the POS timer
 
-`POST /api/sync/now` uploads the due rows and then refreshes the catalog. The POS
-calls it every minute without a body flag: only rows whose `next_attempt_at` has
-come are sent, so the growing wait above applies while a POS is open. The header's
-sync button sends `{"manual": true}`, which first makes every `pending` row due
-(`OutboxSync::makePendingDue`) and so retries them all now.
+`POST /api/sync/now` uploads the due rows and then refreshes the stock (never the
+full catalog, which is the nightly `tpv:catalog:sync --full`). The POS calls it
+every minute without a body flag: only rows whose `next_attempt_at` has come are
+sent, so the growing wait above applies while a POS is open. The «Sincronizar
+ahora» buttons (header and Ajustes) send `{"manual": true}`, which first makes every
+`pending` row due (`OutboxSync::makePendingDue`) and so retries them all now.
+
+The manual call also imports the products PrestaShop has and `catalog_product`
+lacks (`CatalogSyncService::importMissingProducts`), before the stock refresh: it
+reads only `products?display=[id,reference]` (pages of 1000) to find them, leaves
+the generic free-item products out, and writes the new products with their
+combinations, attributes, stock, missing categories and authoritative prices with
+`INSERT IGNORE` only, never rewriting an existing row. It is not gated on the
+nightly sync (it runs even if that already ran today or is running); its write
+first locks a `catalog_stock` row, so it waits for a full or stock sync that is
+writing (or makes it wait) instead of interleaving. One call imports at most 50
+products, 150 price requests and about 20 s of reads; the response carries
+`new_products: {imported, remaining}` (or `new_products_error`, while the upload
+and the stock refresh still happen) and the till says «N productos nuevos traídos
+de PrestaShop» and, when more remain, «Quedan N: vuelve a pulsar Sincronizar». The
+timer call never imports anything.
 
 ### Stock of operations not uploaded yet
 

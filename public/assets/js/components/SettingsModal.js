@@ -542,9 +542,11 @@ const SettingsModal = {
             syncLastResult.value = null;
             syncError.value = '';
             try {
-                const resp = await ApiClient.post('/api/sync/now', {});
+                // The same manual sync as the header button: it also brings the new products.
+                const resp = await ApiClient.syncNow(true);
                 syncLastResult.value = resp?.data?.counts ?? resp?.data ?? { ok: true };
-                success.value = 'Sincronización completada';
+                const newProducts = ApiClient.newProductsText(resp?.data);
+                success.value = newProducts ? 'Sincronización completada. ' + newProducts : 'Sincronización completada';
                 setTimeout(() => { success.value = ''; }, 3000);
             } catch (e) {
                 syncError.value = errorText(e, 'Error al sincronizar');

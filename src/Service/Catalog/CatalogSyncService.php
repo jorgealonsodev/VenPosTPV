@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace VenPosTPV\Service\Catalog;
 
 use Closure;
+use Doctrine\DBAL\ArrayParameterType;
 use Doctrine\DBAL\Connection;
 use VenPosTPV\Service\Checkout\FreeItemSettingsStore;
 use VenPosTPV\Service\Catalog\Exception\CatalogSyncException;
@@ -16,6 +17,19 @@ class CatalogSyncService
 {
     /** Reference of the module's generic free item products (TPV-LIBRE-21, TPV-LIBRE-21-1…). */
     public const FREE_ITEM_REFERENCE_PREFIX = 'TPV-LIBRE-';
+
+    /** Products one manual sync imports at most (importMissingProducts). */
+    public const MISSING_PRODUCTS_PER_SYNC = 50;
+
+    /**
+     * Price requests one manual sync makes at most: one per product and per
+     * combination, about a tenth of a second each, so the click stays well within
+     * the hosting's 35 s limit.
+     */
+    public const MISSING_PRODUCT_PRICE_REQUESTS_PER_SYNC = 150;
+
+    /** Seconds of PrestaShop reads after which one manual sync stops pricing more products. */
+    public const MISSING_PRODUCTS_SECONDS_PER_SYNC = 20;
 
     public function __construct(
         private readonly PrestaShopApiClient $apiClient,
@@ -74,125 +88,14 @@ class CatalogSyncService
             $this->truncateTable('catalog_product');
             $this->truncateTable('catalog_category');
 
-            $categoryCount = $this->batchInsert(
-                'catalog_category',
-                $categories,
-                static function (array $cat): array {
-                    return [
-                        'id' => (int) $cat['id'],
-                        'name' => PrestaShopApiClient::extractTranslations($cat['name'] ?? '', '1') ?? '',
-                        'id_parent' => (int) ($cat['id_parent'] ?? 0),
-                        'active' => (int) ($cat['active'] ?? 1),
-                    ];
-                }
-            );
+            $categoryCount = $this->batchInsert('catalog_category', $categories, self::categoryRowMapper());
+            $productCount = $this->batchInsert('catalog_product', $products, self::productRowMapper($this->psShopUrl, $authoritativePrices['products']));
+            $combinationCount = $this->batchInsert('catalog_combination', $combinations, self::combinationRowMapper($this->psShopUrl, $authoritativePrices['combinations']));
 
-            $psShopUrl = $this->psShopUrl;
-            $productPrices = $authoritativePrices['products'];
-            $productCount = $this->batchInsert(
-                'catalog_product',
-                $products,
-                static function (array $prod) use ($psShopUrl, $productPrices): array {
-                    $name = PrestaShopApiClient::extractTranslations($prod['name'] ?? '', '1');
-                    $imageId = (int) ($prod['id_default_image'] ?? 0);
-                    $imageUrl = null;
-                    if ($imageId > 0 && $psShopUrl !== '') {
-                        $imageUrl = self::publicImageUrl($psShopUrl, $imageId);
-                    }
-
-                    return [
-                        'id' => (int) $prod['id'],
-                        'name' => \is_string($name) ? $name : '',
-                        'reference' => isset($prod['reference']) && \is_string($prod['reference']) ? $prod['reference'] : null,
-                        'ean13' => isset($prod['ean13']) && \is_string($prod['ean13']) ? $prod['ean13'] : null,
-                        'price' => (float) ($prod['price'] ?? 0),
-                        'price_ttc' => $productPrices[(int) $prod['id']]['ttc'] ?? null,
-                        'price_net' => $productPrices[(int) $prod['id']]['net'] ?? null,
-                        'id_category_default' => isset($prod['id_category_default']) ? (int) $prod['id_category_default'] : null,
-                        'active' => (int) ($prod['active'] ?? 1),
-                        'image_url' => $imageUrl,
-                    ];
-                }
-            );
-
-            $combinationPrices = $authoritativePrices['combinations'];
-            $combinationCount = $this->batchInsert(
-                'catalog_combination',
-                $combinations,
-                static function (array $comb) use ($combinationPrices, $psShopUrl): array {
-                    // The first photo PrestaShop associates with this size or colour.
-                    $images = $comb['associations']['images'] ?? [];
-                    if (\is_array($images) && isset($images['id'])) {
-                        $images = [$images];
-                    }
-                    $imageId = \is_array($images) && \is_array($images[0] ?? null) ? (int) ($images[0]['id'] ?? 0) : 0;
-
-                    return [
-                        'id' => (int) $comb['id'],
-                        'image_url' => $imageId > 0 && $psShopUrl !== '' ? self::publicImageUrl($psShopUrl, $imageId) : null,
-                        'id_product' => (int) ($comb['id_product'] ?? 0),
-                        'reference' => isset($comb['reference']) && \is_string($comb['reference']) ? $comb['reference'] : null,
-                        'ean13' => isset($comb['ean13']) && \is_string($comb['ean13']) ? $comb['ean13'] : null,
-                        'price_impact' => (float) ($comb['price'] ?? 0),
-                        'price_ttc' => $combinationPrices[(int) $comb['id']]['ttc'] ?? null,
-                        'price_net' => $combinationPrices[(int) $comb['id']]['net'] ?? null,
-                    ];
-                }
-            );
-
-            // Build option group map: id → name
-            $optionMap = [];
-            foreach ($options as $opt) {
-                $name = PrestaShopApiClient::extractTranslations($opt['name'] ?? $opt['public_name'] ?? '');
-                $optionMap[(int) $opt['id']] = \is_string($name) ? $name : 'Attribute';
-            }
-
-            // Build option value map: id → [group_name, attribute_name]
-            $valueMap = [];
-            foreach ($optionValues as $val) {
-                $groupId = (int) ($val['id_attribute_group'] ?? 0);
-                $attrName = PrestaShopApiClient::extractTranslations($val['name'] ?? '');
-                $color = isset($val['color']) && \is_string($val['color']) ? trim($val['color']) : '';
-                $valueMap[(int) $val['id']] = [
-                    'group_name' => $optionMap[$groupId] ?? 'Attribute',
-                    'attribute_name' => \is_string($attrName) ? $attrName : '',
-                    // Only colour values carry one; anything but a hex colour is dropped.
-                    'color' => preg_match('/^#(?:[0-9a-f]{3}|[0-9a-f]{6})$/i', $color) === 1 ? $color : null,
-                ];
-            }
-
-            // Insert combination attributes
+            $valueMap = self::optionValueMap($options, $optionValues);
             $combinationAttributeCount = 0;
             foreach ($combinations as $comb) {
-                $combinationId = (int) $comb['id'];
-                $povAssoc = $comb['associations']['product_option_values'] ?? [];
-
-                if (!\is_array($povAssoc) || $povAssoc === []) {
-                    continue;
-                }
-
-                // PS may return a single item (not wrapped in array of arrays)
-                if (isset($povAssoc['id'])) {
-                    $povAssoc = [$povAssoc];
-                }
-
-                $attrRows = [];
-                foreach ($povAssoc as $pov) {
-                    $valueId = (int) ($pov['id'] ?? 0);
-                    if ($valueId === 0 || !isset($valueMap[$valueId])) {
-                        continue;
-                    }
-                    $attrRows[] = [
-                        'combination_id' => $combinationId,
-                        'group_name' => $valueMap[$valueId]['group_name'],
-                        'attribute_name' => $valueMap[$valueId]['attribute_name'],
-                        'color' => $valueMap[$valueId]['color'],
-                    ];
-                }
-
-                if ($attrRows !== []) {
-                    $combinationAttributeCount += $this->executeBatchInsert('catalog_combination_attribute', $attrRows);
-                }
+                $combinationAttributeCount += $this->executeBatchInsert('catalog_combination_attribute', self::combinationAttributeRows($comb, $valueMap));
             }
 
             // Read after catalog_stock is locked by the DELETE above, in the same
@@ -232,6 +135,306 @@ class CatalogSyncService
             }
             throw CatalogSyncException::fromPrevious($e);
         }
+    }
+
+    /**
+     * Brings the products PrestaShop has and the till lacks (created since the last
+     * full sync), with their combinations, sizes and colours, stock, category and
+     * authoritative prices. «Sincronizar ahora» runs it, whatever the full sync did
+     * or is doing: it is insert-only, so it never rewrites what the till has.
+     *
+     * Bounded per call, so the web request stays well within the hosting's time
+     * limit: at most MISSING_PRODUCTS_PER_SYNC products,
+     * MISSING_PRODUCT_PRICE_REQUESTS_PER_SYNC price requests (one per product and
+     * per combination) and MISSING_PRODUCTS_SECONDS_PER_SYNC seconds of reading;
+     * the rest come with the next call. The POS timer never calls it
+     * (SyncStatusController: only the button's {"manual": true}).
+     *
+     * @return array{imported: int, remaining: int}
+     *
+     * @throws CatalogSyncException when PrestaShop cannot be read or the write fails;
+     *                              nothing is written then
+     */
+    public function importMissingProducts(): array
+    {
+        $startedAt = $this->now();
+        try {
+            $remote = $this->withoutGenericFreeItemProducts($this->apiClient->getProductReferences(), [], [])[0];
+            $local = array_fill_keys(array_map('intval', $this->connection->fetchFirstColumn('SELECT id FROM catalog_product')), true);
+            $missing = [];
+            foreach ($remote as $product) {
+                $id = (int) ($product['id'] ?? 0);
+                if ($id > 0 && !isset($local[$id])) {
+                    $missing[$id] = $id;
+                }
+            }
+            if ($missing === []) {
+                return ['imported' => 0, 'remaining' => 0];
+            }
+            sort($missing);
+            $batch = \array_slice($missing, 0, self::MISSING_PRODUCTS_PER_SYNC);
+
+            $products = $this->apiClient->getProductsByIds($batch);
+            $combinations = $this->apiClient->getCombinationsByProductIds($batch);
+            [$products, $combinations] = $this->withoutGenericFreeItemProducts($products, $combinations, []);
+            [$products, $combinations, $prices] = $this->priceWithinBudget($products, $combinations, $startedAt);
+            $productIds = array_map(static fn (array $p): int => (int) $p['id'], $products);
+            $stockAvailables = $productIds === [] ? [] : $this->withoutGenericFreeItemProducts([], [], $this->apiClient->getStockAvailablesByProductIds($productIds))[2];
+            $stockAvailables = array_values(array_filter($stockAvailables, static fn (array $s): bool => \in_array((int) ($s['id_product'] ?? 0), $productIds, true)));
+
+            $valueMap = [];
+            if ($combinations !== []) {
+                $valueMap = self::optionValueMap($this->apiClient->getProductOptions(), $this->apiClient->getProductOptionValues());
+            }
+
+            $categoryIds = array_values(array_unique(array_filter(array_map(static fn (array $p): int => (int) ($p['id_category_default'] ?? 0), $products))));
+            $knownCategories = $categoryIds === [] ? [] : array_map('intval', $this->connection->fetchFirstColumn(
+                'SELECT id FROM catalog_category WHERE id IN (?)',
+                [$categoryIds],
+                [ArrayParameterType::INTEGER],
+            ));
+            $newCategoryIds = array_values(array_diff($categoryIds, $knownCategories));
+            sort($newCategoryIds);
+            $categories = $newCategoryIds === [] ? [] : $this->apiClient->getCategoriesByIds($newCategoryIds);
+        } catch (CatalogSyncException $e) {
+            throw $e;
+        } catch (\Throwable $e) {
+            throw CatalogSyncException::fromPrevious($e);
+        }
+
+        $remaining = \count($missing) - \count($products);
+
+        if (!$this->connection->isTransactionActive()) {
+            $this->connection->close();
+        }
+        $this->connection->beginTransaction();
+
+        try {
+            // The full and stock syncs start their write by emptying catalog_stock
+            // (DELETE, not TRUNCATE: it stays inside their transaction). Locking a
+            // catalog_stock row first makes this import wait for a sync already
+            // writing, or a sync wait for this import, instead of interleaving: no
+            // deadlock, and a product the sync also wrote is then simply skipped.
+            $this->connection->fetchOne('SELECT 1 FROM catalog_stock ORDER BY id_product, id_product_attribute LIMIT 1 FOR UPDATE');
+
+            $this->batchInsert('catalog_category', $categories, self::categoryRowMapper(), true);
+
+            // A product is written only by whoever inserts its row: another click or
+            // a sync that wrote it meanwhile keeps its combinations and stock too.
+            $productRow = self::productRowMapper($this->psShopUrl, $prices['products']);
+            $imported = [];
+            foreach ($products as $product) {
+                if ($this->executeBatchInsert('catalog_product', [$productRow($product)], true) === 1) {
+                    $imported[(int) $product['id']] = true;
+                }
+            }
+            $isImported = static fn (string $key): \Closure => static fn (array $row): bool => isset($imported[(int) ($row[$key] ?? 0)]);
+
+            $combinations = array_values(array_filter($combinations, $isImported('id_product')));
+            $this->batchInsert('catalog_combination', $combinations, self::combinationRowMapper($this->psShopUrl, $prices['combinations']), true);
+            foreach ($combinations as $comb) {
+                $this->executeBatchInsert('catalog_combination_attribute', self::combinationAttributeRows($comb, $valueMap));
+            }
+
+            $owed = (new PendingUploadStock($this->connection))->owedByPendingUploads();
+            $this->batchInsert('catalog_stock', array_values(array_filter($stockAvailables, $isImported('id_product'))), self::stockRowMapper($owed), true);
+
+            $this->connection->commit();
+        } catch (\Throwable $e) {
+            if ($this->connection->isTransactionActive()) {
+                $this->connection->rollBack();
+            }
+            throw $e instanceof CatalogSyncException ? $e : CatalogSyncException::fromPrevious($e);
+        }
+
+        return ['imported' => \count($imported), 'remaining' => $remaining];
+    }
+
+    /**
+     * Prices the products in id order with their combinations (one request each),
+     * stopping before the next product once MISSING_PRODUCT_PRICE_REQUESTS_PER_SYNC
+     * requests or MISSING_PRODUCTS_SECONDS_PER_SYNC seconds since $startedAt would
+     * be exceeded; always the first one. Only the priced products are kept.
+     *
+     * @param list<array<string, mixed>> $products
+     * @param list<array<string, mixed>> $combinations
+     *
+     * @return array{0: list<array<string, mixed>>, 1: list<array<string, mixed>>, 2: array{products: array<int, array{ttc: float|null, net: float|null}>, combinations: array<int, array{ttc: float|null, net: float|null}>}}
+     */
+    private function priceWithinBudget(array $products, array $combinations, float $startedAt): array
+    {
+        usort($products, static fn (array $a, array $b): int => (int) $a['id'] <=> (int) $b['id']);
+        $byProduct = [];
+        foreach ($combinations as $comb) {
+            $byProduct[(int) ($comb['id_product'] ?? 0)][] = $comb;
+        }
+
+        $kept = [];
+        $keptCombinations = [];
+        $prices = ['products' => [], 'combinations' => []];
+        $requests = 0;
+        foreach ($products as $product) {
+            $productId = (int) $product['id'];
+            $productCombinations = $byProduct[$productId] ?? [];
+            $cost = 1 + \count($productCombinations);
+            $overBudget = $requests + $cost > self::MISSING_PRODUCT_PRICE_REQUESTS_PER_SYNC
+                || $this->now() - $startedAt > self::MISSING_PRODUCTS_SECONDS_PER_SYNC;
+            if ($kept !== [] && $overBudget) {
+                break;
+            }
+            $productPrices = $this->fetchAuthoritativePrices([$product], $productCombinations);
+            $prices['products'] += $productPrices['products'];
+            $prices['combinations'] += $productPrices['combinations'];
+            $kept[] = $product;
+            array_push($keptCombinations, ...$productCombinations);
+            $requests += $cost;
+        }
+
+        return [$kept, $keptCombinations, $prices];
+    }
+
+    /** Seconds, for the time budget of importMissingProducts; tests override it. */
+    protected function now(): float
+    {
+        return microtime(true);
+    }
+
+    /** @return Closure(array<string, mixed>): array<string, mixed> */
+    private static function categoryRowMapper(): Closure
+    {
+        return static fn (array $cat): array => [
+            'id' => (int) $cat['id'],
+            'name' => PrestaShopApiClient::extractTranslations($cat['name'] ?? '', '1') ?? '',
+            'id_parent' => (int) ($cat['id_parent'] ?? 0),
+            'active' => (int) ($cat['active'] ?? 1),
+        ];
+    }
+
+    /**
+     * @param array<int, array{ttc: float|null, net: float|null}> $productPrices
+     *
+     * @return Closure(array<string, mixed>): array<string, mixed>
+     */
+    private static function productRowMapper(string $psShopUrl, array $productPrices): Closure
+    {
+        return static function (array $prod) use ($psShopUrl, $productPrices): array {
+            $name = PrestaShopApiClient::extractTranslations($prod['name'] ?? '', '1');
+            $imageId = (int) ($prod['id_default_image'] ?? 0);
+            $imageUrl = null;
+            if ($imageId > 0 && $psShopUrl !== '') {
+                $imageUrl = self::publicImageUrl($psShopUrl, $imageId);
+            }
+
+            return [
+                'id' => (int) $prod['id'],
+                'name' => \is_string($name) ? $name : '',
+                'reference' => isset($prod['reference']) && \is_string($prod['reference']) ? $prod['reference'] : null,
+                'ean13' => isset($prod['ean13']) && \is_string($prod['ean13']) ? $prod['ean13'] : null,
+                'price' => (float) ($prod['price'] ?? 0),
+                'price_ttc' => $productPrices[(int) $prod['id']]['ttc'] ?? null,
+                'price_net' => $productPrices[(int) $prod['id']]['net'] ?? null,
+                'id_category_default' => isset($prod['id_category_default']) ? (int) $prod['id_category_default'] : null,
+                'active' => (int) ($prod['active'] ?? 1),
+                'image_url' => $imageUrl,
+            ];
+        };
+    }
+
+    /**
+     * @param array<int, array{ttc: float|null, net: float|null}> $combinationPrices
+     *
+     * @return Closure(array<string, mixed>): array<string, mixed>
+     */
+    private static function combinationRowMapper(string $psShopUrl, array $combinationPrices): Closure
+    {
+        return static function (array $comb) use ($combinationPrices, $psShopUrl): array {
+            // The first photo PrestaShop associates with this size or colour.
+            $images = $comb['associations']['images'] ?? [];
+            if (\is_array($images) && isset($images['id'])) {
+                $images = [$images];
+            }
+            $imageId = \is_array($images) && \is_array($images[0] ?? null) ? (int) ($images[0]['id'] ?? 0) : 0;
+
+            return [
+                'id' => (int) $comb['id'],
+                'image_url' => $imageId > 0 && $psShopUrl !== '' ? self::publicImageUrl($psShopUrl, $imageId) : null,
+                'id_product' => (int) ($comb['id_product'] ?? 0),
+                'reference' => isset($comb['reference']) && \is_string($comb['reference']) ? $comb['reference'] : null,
+                'ean13' => isset($comb['ean13']) && \is_string($comb['ean13']) ? $comb['ean13'] : null,
+                'price_impact' => (float) ($comb['price'] ?? 0),
+                'price_ttc' => $combinationPrices[(int) $comb['id']]['ttc'] ?? null,
+                'price_net' => $combinationPrices[(int) $comb['id']]['net'] ?? null,
+            ];
+        };
+    }
+
+    /**
+     * Option value id → its group name, value name and colour.
+     *
+     * @param array<int, array<string, mixed>> $options
+     * @param array<int, array<string, mixed>> $optionValues
+     *
+     * @return array<int, array{group_name: string, attribute_name: string, color: string|null}>
+     */
+    private static function optionValueMap(array $options, array $optionValues): array
+    {
+        $optionMap = [];
+        foreach ($options as $opt) {
+            $name = PrestaShopApiClient::extractTranslations($opt['name'] ?? $opt['public_name'] ?? '');
+            $optionMap[(int) $opt['id']] = \is_string($name) ? $name : 'Attribute';
+        }
+
+        $valueMap = [];
+        foreach ($optionValues as $val) {
+            $groupId = (int) ($val['id_attribute_group'] ?? 0);
+            $attrName = PrestaShopApiClient::extractTranslations($val['name'] ?? '');
+            $color = isset($val['color']) && \is_string($val['color']) ? trim($val['color']) : '';
+            $valueMap[(int) $val['id']] = [
+                'group_name' => $optionMap[$groupId] ?? 'Attribute',
+                'attribute_name' => \is_string($attrName) ? $attrName : '',
+                // Only colour values carry one; anything but a hex colour is dropped.
+                'color' => preg_match('/^#(?:[0-9a-f]{3}|[0-9a-f]{6})$/i', $color) === 1 ? $color : null,
+            ];
+        }
+
+        return $valueMap;
+    }
+
+    /**
+     * The catalog_combination_attribute rows of one combination.
+     *
+     * @param array<string, mixed>                                                            $comb
+     * @param array<int, array{group_name: string, attribute_name: string, color: string|null}> $valueMap
+     *
+     * @return list<array<string, mixed>>
+     */
+    private static function combinationAttributeRows(array $comb, array $valueMap): array
+    {
+        $povAssoc = $comb['associations']['product_option_values'] ?? [];
+        if (!\is_array($povAssoc) || $povAssoc === []) {
+            return [];
+        }
+
+        // PS may return a single item (not wrapped in array of arrays)
+        if (isset($povAssoc['id'])) {
+            $povAssoc = [$povAssoc];
+        }
+
+        $rows = [];
+        foreach ($povAssoc as $pov) {
+            $valueId = (int) ($pov['id'] ?? 0);
+            if ($valueId === 0 || !isset($valueMap[$valueId])) {
+                continue;
+            }
+            $rows[] = [
+                'combination_id' => (int) $comb['id'],
+                'group_name' => $valueMap[$valueId]['group_name'],
+                'attribute_name' => $valueMap[$valueId]['attribute_name'],
+                'color' => $valueMap[$valueId]['color'],
+            ];
+        }
+
+        return $rows;
     }
 
     /**
@@ -408,7 +611,7 @@ class CatalogSyncService
      * @param array<int, array<string, mixed>> $rows
      * @param Closure(array<string, mixed>): array<string, mixed> $rowToParams
      */
-    private function batchInsert(string $table, array $rows, Closure $rowToParams): int
+    private function batchInsert(string $table, array $rows, Closure $rowToParams, bool $ignoreExisting = false): int
     {
         if ($rows === []) {
             return 0;
@@ -422,13 +625,13 @@ class CatalogSyncService
             $batch[] = $rowToParams($row);
 
             if (\count($batch) >= $batchSize) {
-                $count += $this->executeBatchInsert($table, $batch);
+                $count += $this->executeBatchInsert($table, $batch, $ignoreExisting);
                 $batch = [];
             }
         }
 
         if ($batch !== []) {
-            $count += $this->executeBatchInsert($table, $batch);
+            $count += $this->executeBatchInsert($table, $batch, $ignoreExisting);
         }
 
         return $count;
@@ -436,8 +639,9 @@ class CatalogSyncService
 
     /**
      * @param array<int, array<string, mixed>> $rows
+     * @param bool $ignoreExisting INSERT IGNORE: a row whose key is already there is skipped
      */
-    private function executeBatchInsert(string $table, array $rows): int
+    private function executeBatchInsert(string $table, array $rows, bool $ignoreExisting = false): int
     {
         if ($rows === []) {
             return 0;
@@ -458,7 +662,8 @@ class CatalogSyncService
         }
 
         $sql = sprintf(
-            'INSERT INTO `%s` (%s) VALUES %s',
+            'INSERT%s INTO `%s` (%s) VALUES %s',
+            $ignoreExisting ? ' IGNORE' : '',
             $table,
             $columnList,
             implode(', ', $allValues)

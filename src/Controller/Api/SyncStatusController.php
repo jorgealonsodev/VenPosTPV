@@ -70,12 +70,27 @@ class SyncStatusController
         // Only the header button ({"manual": true}) retries every pending row now; the
         // POS timer calls this endpoint every minute and must keep the growing wait
         // between retries (PRD S4), so it uploads only the rows already due.
+        $manual = $this->isManual($request);
         $outbox = null;
         if ($this->outboxSync !== null) {
-            if ($this->isManual($request)) {
+            if ($manual) {
                 $this->outboxSync->makePendingDue();
             }
             $outbox = $this->outboxSync->run(50);
+        }
+
+        // Only the button brings the products created in PrestaShop since the last
+        // full sync: a bounded batch per click, insert-only, whatever the nightly
+        // sync did or is doing. Never the timer (it calls this every minute from
+        // every open POS). First, so the stock refresh below covers them too.
+        $newProducts = null;
+        $newProductsError = null;
+        if ($manual) {
+            try {
+                $newProducts = $this->catalogSyncService->importMissingProducts();
+            } catch (\Throwable $e) {
+                $newProductsError = $e->getMessage();
+            }
         }
 
         // Stock only. The full catalog asks PrestaShop for the price of every product
@@ -97,6 +112,10 @@ class SyncStatusController
         if ($this->outboxSync !== null) {
             $data['outbox'] = $outbox;
             $data['catalog_error'] = $catalogError;
+        }
+        if ($manual) {
+            $data['new_products'] = $newProducts;
+            $data['new_products_error'] = $newProductsError;
         }
 
         return new JsonResponse(['data' => $data]);
