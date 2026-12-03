@@ -285,6 +285,8 @@ fn pair_failure(e: PairError) -> Failure {
         PairError::Key(k) => admin_hint(k),
         // Only the local channel refuses another TPV; the CLI runs as administrator.
         e @ PairError::OtherServer => Failure::new(ExitCode::Other, e.to_string()),
+        // The TPV is reachable but switched off on purpose: try again later.
+        e @ PairError::Maintenance => Failure::new(ExitCode::Unreachable, e.to_string()),
     }
 }
 

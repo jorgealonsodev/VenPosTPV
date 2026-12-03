@@ -15,6 +15,8 @@ pub enum Connection {
     NotPaired,
     KeyRejected,
     UpdateRequired,
+    /// The TPV answers 503 `maintenance`: the agent waits and asks again.
+    Maintenance,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -48,6 +50,7 @@ impl Connection {
             Connection::NotPaired => "sin emparejar",
             Connection::KeyRejected => "clave rechazada",
             Connection::UpdateRequired => "versión no admitida",
+            Connection::Maintenance => "TPV en mantenimiento",
         }
     }
 }
@@ -93,6 +96,9 @@ mod tests {
         assert_eq!(s.light(), Light::Green);
         s.connection = Connection::Offline;
         assert_eq!(s.light(), Light::Amber);
+        s.connection = Connection::Maintenance;
+        assert_eq!(s.light(), Light::Amber);
+        assert_eq!(Connection::Maintenance.label(), "TPV en mantenimiento");
         s.printers.insert(
             "ticket".into(),
             PrinterReport {

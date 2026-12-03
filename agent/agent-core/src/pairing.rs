@@ -16,6 +16,8 @@ pub enum PairError {
     CodeRejected,
     #[error("Demasiados intentos. Espera un minuto y vuelve a probar.")]
     TooManyAttempts,
+    #[error("El TPV está en mantenimiento. Vuelve a intentarlo cuando lo reactiven.")]
+    Maintenance,
     #[error("No se puede conectar con el TPV. Revisa la dirección y la conexión a Internet.")]
     Unreachable(#[source] ApiError),
     #[error("Para cambiar de TPV, vuelve a ejecutar el instalador como administrador")]
@@ -31,6 +33,7 @@ impl From<ApiError> for PairError {
         match e {
             ApiError::PairingCodeInvalid => PairError::CodeRejected,
             ApiError::RateLimited { .. } => PairError::TooManyAttempts,
+            ApiError::Maintenance { .. } => PairError::Maintenance,
             e if e.is_connectivity() => PairError::Unreachable(e),
             e => PairError::Api(e),
         }
@@ -128,6 +131,15 @@ mod tests {
                 code: None
             }),
             unreachable
+        );
+    }
+
+    #[test]
+    fn pairing_during_maintenance_says_so() {
+        let msg = PairError::from(ApiError::Maintenance { retry_after: None }).to_string();
+        assert_eq!(
+            msg,
+            "El TPV está en mantenimiento. Vuelve a intentarlo cuando lo reactiven."
         );
     }
 

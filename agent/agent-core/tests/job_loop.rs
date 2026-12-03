@@ -534,3 +534,62 @@ fn pairing_returns_the_key_and_rejects_bad_codes() {
     // Single use (server side).
     assert!(matches!(api.pair(&good, "PC-CAJA3"), Err(ApiError::PairingCodeInvalid)));
 }
+
+#[test]
+fn maintenance_answer_is_read_with_its_retry_after() {
+    let server = FakeServer::start();
+    server.st().forced = Some(Forced::maintenance(Some(300)));
+    let api = ApiClient::new(
+        &server.url,
+        Some(AgentKey::parse(KEY).unwrap()),
+        &HttpTiming::default(),
+        ProxyMode::None,
+    )
+    .unwrap();
+
+    let e = api.get_jobs(20).unwrap_err();
+
+    assert!(
+        matches!(e, ApiError::Maintenance { retry_after: Some(d) } if d == Duration::from_secs(300)),
+        "{e:?}"
+    );
+    assert_eq!(e.to_string(), "El TPV está en mantenimiento.");
+    server.st().forced = Some(Forced::maintenance(None));
+    assert!(matches!(
+        api.get_jobs(20),
+        Err(ApiError::Maintenance { retry_after: None })
+    ));
+    let code = agent_core::secret::PairingCode::parse("482913").unwrap();
+    assert!(matches!(api.pair(&code, "PC"), Err(ApiError::Maintenance { .. })));
+}
+
+#[test]
+fn plain_503_still_means_offline_with_the_error_backoff() {
+    // Previous behaviour: a 503 that is not maintenance is a lost connection.
+    let server = FakeServer::start();
+    let dir = temp_dir("plain-503");
+    server.st().forced = Some(Forced::unavailable());
+    let timing = Timing {
+        backoff: vec![Duration::from_millis(20)],
+        ..Timing::default()
+    };
+    let mut r = rig(&server, MockPrinter::new(), sys(), &dir, timing);
+    assert!(matches!(
+        r.runner.poll_once(),
+        Err(ApiError::Status { status: 503, .. })
+    ));
+
+    let shutdown = Shutdown::new();
+    let s2 = Arc::clone(&shutdown);
+    let state = Arc::clone(&r.state);
+    let h = std::thread::spawn(move || r.runner.run(&s2));
+    std::thread::sleep(Duration::from_millis(400));
+    shutdown.stop();
+    h.join().unwrap();
+
+    assert_eq!(state.lock().unwrap().connection, Connection::Offline);
+    assert!(
+        server.requests("GET", "/api/agent/v1/jobs").len() >= 5,
+        "retried on the error backoff"
+    );
+}

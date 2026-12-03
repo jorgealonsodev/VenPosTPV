@@ -64,6 +64,39 @@ pub struct ServerState {
     pub jobs_prefix: String,
     /// When set, `GET /jobs` carries `server_time_ms` = local now + this offset.
     pub server_time_offset: Option<i64>,
+    /// When set, every route answers this instead (maintenance, outages).
+    pub forced: Option<Forced>,
+}
+
+/// A fixed answer for every route, with an optional `Retry-After` (seconds).
+#[derive(Debug, Clone)]
+pub struct Forced {
+    pub status: u16,
+    pub body: Value,
+    pub retry_after: Option<u64>,
+}
+
+impl Forced {
+    /// The TPV in maintenance mode (server contract).
+    pub fn maintenance(retry_after: Option<u64>) -> Self {
+        Self {
+            status: 503,
+            body: json!({
+                "error": "El TPV está en mantenimiento. Vuelve a intentarlo en unos minutos.",
+                "code": "maintenance"
+            }),
+            retry_after,
+        }
+    }
+
+    /// A 503 that is not maintenance (e.g. migration not applied).
+    pub fn unavailable() -> Self {
+        Self {
+            status: 503,
+            body: json!({"error": "Agente no disponible", "code": "print_agent_unavailable", "retry": true}),
+            retry_after: None,
+        }
+    }
 }
 
 pub struct FakeServer {
@@ -174,6 +207,21 @@ fn handle(mut conn: TcpStream, st: &Arc<Mutex<ServerState>>) {
             authorization: auth.clone(),
             body: body.clone(),
         });
+        if let Some(f) = s.forced.clone() {
+            drop(s);
+            let text = f.body.to_string();
+            let retry = f
+                .retry_after
+                .map(|r| format!("Retry-After: {r}\r\n"))
+                .unwrap_or_default();
+            let resp = format!(
+                "HTTP/1.1 {} X\r\n{retry}Content-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{text}",
+                f.status,
+                text.len()
+            );
+            let _ = conn.write_all(resp.as_bytes());
+            return;
+        }
         let (status, b, drop_conn) = route(&mut s, &method, &path, auth.as_deref(), &body);
         let delay = if method == "GET" { s.get_delay } else { Duration::ZERO };
         (status, b, delay, drop_conn, s.date_offset)
