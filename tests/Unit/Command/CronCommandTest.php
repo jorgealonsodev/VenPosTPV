@@ -43,8 +43,9 @@ final class CronCommandTest extends TestCase
     /**
      * @param array<string, int> $exitCodes per command name; 0 when absent
      * @param list<string>       $missing   commands the application does not have
+     * @param array<string, string> $failureLines the last line a failing command prints, per command name
      */
-    private function tester(array $exitCodes = [], array $missing = [], ?FiscalJournalGuardCache $journalGuard = null): CommandTester
+    private function tester(array $exitCodes = [], array $missing = [], ?FiscalJournalGuardCache $journalGuard = null, array $failureLines = []): CommandTester
     {
         // A file, not ':memory:': the runner closes the connection between jobs.
         $connection = DriverManager::getConnection(['driver' => 'pdo_sqlite', 'path' => $this->lockDir . '/state-' . bin2hex(random_bytes(4)) . '.sqlite']);
@@ -54,7 +55,7 @@ final class CronCommandTest extends TestCase
         $application = new Application();
         foreach (['tpv:fiscal:journal', 'tpv:sync:outbox', 'tpv:catalog:sync', 'tpv:customers:sync', 'tpv:backup:database'] as $name) {
             if (!\in_array($name, $missing, true)) {
-                $application->add($this->fakeCommand($name, $exitCodes[$name] ?? 0));
+                $application->add($this->fakeCommand($name, $exitCodes[$name] ?? 0, $failureLines[$name] ?? "{$name} failed: shop unreachable"));
             }
         }
         $application->add(new CronCommand($runner));
@@ -62,17 +63,17 @@ final class CronCommandTest extends TestCase
         return new CommandTester($application->find('tpv:cron'));
     }
 
-    private function fakeCommand(string $name, int $exitCode): Command
+    private function fakeCommand(string $name, int $exitCode, string $failureLine): Command
     {
         $command = new Command($name);
         $command->addOption('full', null, InputOption::VALUE_NONE);
         $command->addOption('stock-only', null, InputOption::VALUE_NONE);
-        $command->setCode(function (InputInterface $input, OutputInterface $output) use ($name, $exitCode): int {
+        $command->setCode(function (InputInterface $input, OutputInterface $output) use ($name, $exitCode, $failureLine): int {
             $options = array_keys(array_filter(['--full' => $input->getOption('full'), '--stock-only' => $input->getOption('stock-only')]));
             $this->calls[] = trim($name . ' ' . implode(' ', $options));
             $output->writeln("{$name} says hello");
             if ($exitCode !== 0) {
-                $output->writeln("{$name} failed: shop unreachable");
+                $output->writeln($failureLine);
             }
 
             return $exitCode;
@@ -186,5 +187,23 @@ final class CronCommandTest extends TestCase
         self::assertSame(['tpv:fiscal:journal', 'tpv:sync:outbox', 'tpv:catalog:sync --stock-only', 'tpv:catalog:sync --full', 'tpv:backup:database'], $this->calls);
         self::assertStringContainsString('tpv:cron: customers (tpv:customers:sync) failed: ', $tester->getErrorOutput());
         self::assertStringContainsString('tpv:customers:sync', $tester->getDisplay());
+    }
+
+    public function testABriefTransientFailureIsNotWrittenToTheErrorOutputAndOnlyShownInVerboseMode(): void
+    {
+        $error = 'Outbox sync failed: An exception occurred in the driver: SQLSTATE[HY000] [2002] No such file or directory';
+
+        $quiet = $this->tester(['tpv:sync:outbox' => 1], [], null, ['tpv:sync:outbox' => $error]);
+        $quiet->execute([], ['capture_stderr_separately' => true]);
+        self::assertSame(Command::SUCCESS, $quiet->getStatusCode());
+        self::assertSame('', $quiet->getErrorOutput());
+        self::assertStringNotContainsString('Tolerated', $quiet->getDisplay());
+
+        // The second run is still within the five minutes of the streak the first one started.
+        $verbose = $this->tester(['tpv:sync:outbox' => 1], [], null, ['tpv:sync:outbox' => $error]);
+        $verbose->execute([], ['capture_stderr_separately' => true, 'verbosity' => OutputInterface::VERBOSITY_VERBOSE]);
+        self::assertSame(Command::SUCCESS, $verbose->getStatusCode());
+        self::assertSame('', $verbose->getErrorOutput());
+        self::assertStringContainsString("Tolerated outbox: transient failure, reported if it lasts 5 minutes: {$error}", $verbose->getDisplay());
     }
 }
