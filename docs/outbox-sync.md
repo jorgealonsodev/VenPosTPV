@@ -176,6 +176,14 @@ sent, so the growing wait above applies while a POS is open. The «Sincronizar
 ahora» buttons (header and Ajustes) send `{"manual": true}`, which first makes every
 `pending` row due (`OutboxSync::makePendingDue`) and so retries them all now.
 
+The timer call skips the stock read when the stock was read less than
+`SyncStatusController::TIMER_STOCK_FRESH_SECONDS` (90 s) ago, and answers
+`counts: null, stock_fresh: true`. The cron's minute job keeps the stock fresh, and
+every read is one PrestaShop request per page (`stock_availables`, pages of 1000
+rows), each one booting the shop: every open till reading it again every minute
+slowed the shop's back office down. When the cron stops, the stock grows older than
+90 s and the timer reads it again. The buttons always read it.
+
 The manual call also imports the products PrestaShop has and `catalog_product`
 lacks (`CatalogSyncService::importMissingProducts`), before the stock refresh: it
 reads only `products?display=[id,reference]` (pages of 1000) to find them, leaves

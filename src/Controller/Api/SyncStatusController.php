@@ -33,6 +33,14 @@ class SyncStatusController
     public const STOCK_REFRESH_DEADLINE_SECONDS = 15;
     public const CLICK_STOCK_LOCK_WAIT_SECONDS = 3;
 
+    /**
+     * The POS timer (every open till, every minute) skips the stock read when the
+     * stock was read less than this ago: the cron's minute job keeps it fresh, and
+     * each read is dozens of PrestaShop requests that slow the shop down. When the
+     * cron stops, the stock grows older than this and the timer reads it again.
+     */
+    public const TIMER_STOCK_FRESH_SECONDS = 90;
+
     /** What the till says when the catalog is being written by another sync. */
     public const CATALOG_BUSY_MESSAGE = 'Se está cargando el catálogo: vuelve a pulsar en unos minutos';
 
@@ -151,10 +159,11 @@ class SyncStatusController
         // task (tpv:catalog:sync --full).
         $counts = null;
         $catalogError = null;
+        $stockFresh = !$manual && $this->catalogSyncService->stockSyncedWithin(self::TIMER_STOCK_FRESH_SECONDS);
         try {
             if ($manual && !$stockSkipped) {
                 $counts = $this->catalogSyncService->syncStock(self::CLICK_STOCK_LOCK_WAIT_SECONDS);
-            } elseif (!$manual) {
+            } elseif (!$manual && !$stockFresh) {
                 $counts = $this->catalogSyncService->syncStock();
             }
         } catch (\Throwable $e) {
@@ -165,7 +174,7 @@ class SyncStatusController
             $catalogError = $e->getMessage();
         }
 
-        $data = ['queued' => true, 'counts' => $counts];
+        $data = ['queued' => true, 'counts' => $counts, 'stock_fresh' => $stockFresh];
         if ($this->outboxSync !== null) {
             $data['outbox'] = $outbox;
             $data['catalog_error'] = $catalogError;

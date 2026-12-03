@@ -685,6 +685,26 @@ class CatalogSyncService
     }
 
     /**
+     * Whether the stock was read from PrestaShop less than $seconds ago (by the cron's
+     * minute job or anyone else). A date in the future (a clock that was ahead) or a
+     * log that cannot be read counts as not fresh, so the stock is read again.
+     */
+    public function stockSyncedWithin(int $seconds): bool
+    {
+        try {
+            $last = $this->syncLogRepo->getLastSyncsByDirection('inbound')['stock'] ?? null;
+        } catch (\Throwable) {
+            return false;
+        }
+        if ($last === null) {
+            return false;
+        }
+        $age = time() - $last->syncedAt->getTimestamp();
+
+        return $age >= 0 && $age < $seconds;
+    }
+
+    /**
      * Drops the hidden generic products of free items (docs/prd/articulo-libre.md,
      * A5.2) with their combinations and stock, so they never reach catalog_product
      * nor the search: the ids the setup stored, and any product whose reference

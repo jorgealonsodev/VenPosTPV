@@ -221,15 +221,20 @@ class PrestaShopApiClient
         return $this->paginate('/product_options?display=[id,name]&output_format=JSON');
     }
 
+    /** Rows per page of the stock read: four small fields each, so a page stays light. */
+    public const STOCK_PAGE_SIZE = 1000;
+
     /**
      * Only the fields catalog_stock keeps: display=full makes each page much
-     * heavier for the shop, and the minute stock job reads every page.
+     * heavier for the shop, and the minute stock job reads every page. Pages of
+     * STOCK_PAGE_SIZE rows: every page is one whole PrestaShop request (the shop
+     * boots for each), so ten times fewer pages load the shop ten times less.
      *
      * @return array<int, array<string, mixed>>
      */
     public function getStockAvailables(): array
     {
-        return $this->paginate('/stock_availables?display=[id,id_product,id_product_attribute,quantity]&output_format=JSON');
+        return $this->paginate('/stock_availables?display=[id,id_product,id_product_attribute,quantity]&output_format=JSON', self::STOCK_PAGE_SIZE);
     }
 
     /**

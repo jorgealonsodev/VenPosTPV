@@ -196,6 +196,39 @@ class SyncStatusControllerTest extends TestCase
         $this->assertNull($data['data']['catalog_error']);
     }
 
+    public function testTheTimerDoesNotReadTheStockAgainWhenTheCronJustDidIt(): void
+    {
+        // Every open till calls this every minute and the cron reads the stock every
+        // minute too: reading it again only loads the shop.
+        $catalog = $this->createMock(CatalogSyncService::class);
+        $catalog->expects($this->once())->method('stockSyncedWithin')->with(SyncStatusController::TIMER_STOCK_FRESH_SECONDS)->willReturn(true);
+        $catalog->expects($this->never())->method('syncStock');
+        $outbox = $this->createMock(OutboxSync::class);
+        $outbox->expects($this->once())->method('run')->willReturn(['uploaded' => 0, 'retried' => 0, 'incidents' => 0, 'recovered' => 0]);
+        $controller = new SyncStatusController($this->createMock(SyncStatusService::class), $catalog, $this->createMock(StockPushService::class), $outbox);
+
+        $response = $controller->syncNow($this->requestWithUser(5, null));
+
+        $this->assertSame(Response::HTTP_OK, $response->getStatusCode());
+        $data = json_decode((string) $response->getContent(), true, 512, JSON_THROW_ON_ERROR);
+        $this->assertNull($data['data']['counts']);
+        $this->assertNull($data['data']['catalog_error']);
+        $this->assertTrue($data['data']['stock_fresh']);
+    }
+
+    public function testTheButtonAlwaysReadsTheStockEvenWhenTheCronJustDidIt(): void
+    {
+        $catalog = $this->createMock(CatalogSyncService::class);
+        $catalog->method('stockSyncedWithin')->willReturn(true);
+        $catalog->expects($this->once())->method('syncStock')->willReturn(['stock' => 4]);
+        $controller = new SyncStatusController($this->createMock(SyncStatusService::class), $catalog, $this->createMock(StockPushService::class), $this->createMock(OutboxSync::class));
+
+        $response = $controller->syncNow($this->requestWithUser(5, ['manual' => true]));
+
+        $data = json_decode((string) $response->getContent(), true, 512, JSON_THROW_ON_ERROR);
+        $this->assertSame(4, $data['data']['counts']['stock']);
+    }
+
     public function testManualSyncMakesPendingRowsDueBeforeUploading(): void
     {
         $calls = [];
