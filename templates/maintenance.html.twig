@@ -1,0 +1,42 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+    <meta charset="UTF-8">
+    <meta name="robots" content="noindex, nofollow, noarchive">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    {# Retry every minute: the same address (the till) comes back by itself once maintenance is off. #}
+    <meta http-equiv="refresh" content="60">
+    <title>En mantenimiento — VenPosTPV</title>
+    <link rel="icon" href="{{ base_path }}/favicon.svg?v=3" type="image/svg+xml">
+    <link rel="icon" href="{{ base_path }}/favicon.ico?v=3" sizes="48x48">
+    <link rel="preconnect" href="https://fonts.googleapis.com">
+    <link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Sans:wght@400;600;700&display=swap" rel="stylesheet">
+    <link rel="stylesheet" href="{{ base_path }}/assets/css/app.css?v=30261106-brand-v1">
+    <style>
+        .maintenance { min-height: 100vh; display: flex; align-items: center; justify-content: center; padding: 24px; background: var(--bg); color: var(--text); font-family: 'IBM Plex Sans', sans-serif; }
+        .maintenance-card { max-width: 440px; width: 100%; background: var(--surface); border: 1px solid var(--border); border-radius: 16px; padding: 28px; text-align: center; }
+        .maintenance-card h1 { font-size: 20px; margin: 0 0 10px; }
+        .maintenance-card p { font-size: 14px; color: var(--text2); margin: 0 0 18px; line-height: 1.5; }
+        .maintenance-card a { display: inline-block; padding: 10px 18px; border-radius: 10px; background: var(--green); color: #fff; font-weight: 600; text-decoration: none; }
+    </style>
+</head>
+<body>
+    <main class="maintenance">
+        <div class="maintenance-card" role="status">
+            <h1>{{ message }}</h1>
+            <p>Mientras dure el mantenimiento solo pueden entrar los administradores. Esta pantalla lo vuelve a comprobar cada minuto y la caja aparece sola cuando termine; los agentes de impresión también vuelven a funcionar solos.</p>
+            <a href="{{ base_path }}/app/login" data-maintenance-admin-login>Entrar como administrador</a>
+        </div>
+    </main>
+    <script nonce="{{ csp_nonce }}">
+        // A cashier still signed in would be sent from the login page back here: sign out first.
+        document.querySelector('[data-maintenance-admin-login]').addEventListener('click', function (event) {
+            event.preventDefault();
+            var target = this.href;
+            fetch('{{ base_path }}/api/auth/logout', { method: 'POST', credentials: 'same-origin', headers: { 'Accept': 'application/json' } })
+                .catch(function () {})
+                .then(function () { window.location.href = target; });
+        });
+    </script>
+</body>
+</html>

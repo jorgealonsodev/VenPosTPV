@@ -17,6 +17,7 @@ use VenPosTPV\Service\Cron\CronLock;
 use VenPosTPV\Service\Cron\CronRunner;
 use VenPosTPV\Service\Cron\CronStateStore;
 use VenPosTPV\Service\Fiscal\Journal\FiscalJournalGuardCache;
+use VenPosTPV\Service\Maintenance\MaintenanceMode;
 
 /** tpv:cron runs the existing commands that are due (odd/tasks/single-cron-task.md). */
 final class CronCommandTest extends TestCase
@@ -45,7 +46,7 @@ final class CronCommandTest extends TestCase
      * @param list<string>       $missing   commands the application does not have
      * @param array<string, string> $failureLines the last line a failing command prints, per command name
      */
-    private function tester(array $exitCodes = [], array $missing = [], ?FiscalJournalGuardCache $journalGuard = null, array $failureLines = []): CommandTester
+    private function tester(array $exitCodes = [], array $missing = [], ?FiscalJournalGuardCache $journalGuard = null, array $failureLines = [], ?MaintenanceMode $maintenance = null): CommandTester
     {
         // A file, not ':memory:': the runner closes the connection between jobs.
         $connection = DriverManager::getConnection(['driver' => 'pdo_sqlite', 'path' => $this->lockDir . '/state-' . bin2hex(random_bytes(4)) . '.sqlite']);
@@ -58,7 +59,7 @@ final class CronCommandTest extends TestCase
                 $application->add($this->fakeCommand($name, $exitCodes[$name] ?? 0, $failureLines[$name] ?? "{$name} failed: shop unreachable"));
             }
         }
-        $application->add(new CronCommand($runner));
+        $application->add(new CronCommand($runner, $maintenance));
 
         return new CommandTester($application->find('tpv:cron'));
     }
@@ -205,5 +206,52 @@ final class CronCommandTest extends TestCase
         self::assertSame(Command::SUCCESS, $verbose->getStatusCode());
         self::assertSame('', $verbose->getErrorOutput());
         self::assertStringContainsString("Tolerated outbox: transient failure, reported if it lasts 5 minutes: {$error}", $verbose->getDisplay());
+    }
+
+    private function maintenance(bool $on): MaintenanceMode
+    {
+        $mode = new MaintenanceMode($this->lockDir . '/maintenance.json');
+        if ($on) {
+            $mode->enable('Admin');
+        }
+
+        return $mode;
+    }
+
+    public function testWhileMaintenanceIsOnOnlyTheLocalJobsRunAndNothingIsWrittenToTheErrorOutput(): void
+    {
+        $tester = $this->tester([], [], null, [], $this->maintenance(true));
+
+        $tester->execute([], ['capture_stderr_separately' => true, 'verbosity' => OutputInterface::VERBOSITY_VERBOSE]);
+
+        self::assertSame(Command::SUCCESS, $tester->getStatusCode());
+        self::assertSame(['tpv:fiscal:journal', 'tpv:backup:database'], $this->calls, 'the fiscal journal and the backup only touch the TPV');
+        $display = $tester->getDisplay();
+        self::assertStringStartsWith("Maintenance mode is on: the shop jobs (outbox, stock, catalog, customers) are skipped.\n", $display);
+        self::assertSame(1, substr_count($display, 'Maintenance'));
+        self::assertStringNotContainsString('Skipped', $display);
+        self::assertSame('', $tester->getErrorOutput());
+    }
+
+    public function testAFailingLocalJobDuringMaintenanceIsStillReported(): void
+    {
+        $tester = $this->tester(['tpv:backup:database' => 1], [], null, [], $this->maintenance(true));
+
+        $tester->execute([], ['capture_stderr_separately' => true]);
+
+        self::assertSame(Command::FAILURE, $tester->getStatusCode());
+        self::assertSame("tpv:cron: backup (tpv:backup:database) failed: tpv:backup:database failed: shop unreachable\n", str_replace(\PHP_EOL, "\n", $tester->getErrorOutput()));
+    }
+
+    public function testWithMaintenanceOffTheJobsRunAsBefore(): void
+    {
+        $tester = $this->tester([], [], null, [], $this->maintenance(false));
+
+        $tester->execute([], ['capture_stderr_separately' => true]);
+
+        self::assertSame(Command::SUCCESS, $tester->getStatusCode());
+        self::assertSame(['tpv:fiscal:journal', 'tpv:sync:outbox', 'tpv:catalog:sync --stock-only', 'tpv:catalog:sync --full', 'tpv:customers:sync', 'tpv:backup:database'], $this->calls);
+        self::assertStringNotContainsString('Maintenance', $tester->getDisplay());
+        self::assertSame('', $tester->getErrorOutput());
     }
 }

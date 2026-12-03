@@ -35,6 +35,11 @@ use VenPosTPV\Service\Fiscal\Journal\FiscalJournalGuardCache;
  * file (CronTransientStreak), not in the database, which is what may be down; when it
  * cannot be saved the failure is reported. Nightly jobs are always reported: they
  * only get MAX_ATTEMPTS_PER_NIGHT attempts.
+ *
+ * While maintenance mode is on (run(maintenance: true)), only the jobs in
+ * RUNS_DURING_MAINTENANCE are considered; the others are left alone as if they were
+ * not due (no state, no attempt, not in the report), so the nightly ones missed
+ * meanwhile run at the first minute after maintenance ends.
  */
 class CronRunner
 {
@@ -73,6 +78,16 @@ class CronRunner
      */
     public const RUNS_WHILE_JOURNAL_BLOCKED = ['journal', 'outbox', 'stock', 'catalog'];
 
+    /**
+     * The jobs that only touch the TPV itself, so they keep running in maintenance mode
+     * (administrators may test sales then, and the fiscal journal guard would block the
+     * till if the journal fell behind): journal (the journal folders and the alert
+     * e-mail) and backup (a dump of the TPV database). Left out: every job that talks
+     * to the shop (outbox, stock, catalog, customers). Deny by default: a job added
+     * later waits for the end of maintenance unless it is listed.
+     */
+    public const RUNS_DURING_MAINTENANCE = ['journal', 'backup'];
+
     public const BLOCKED_BY_FISCAL_JOURNAL = 'Esperando: la base de datos está por detrás del diario fiscal. Se ejecutará cuando un administrador recupere los documentos (Ajustes → VERI*FACTU → Diario fiscal).';
 
     private readonly \DateTimeZone $timezone;
@@ -110,8 +125,11 @@ class CronRunner
         ];
     }
 
-    /** @param callable(CronJob): CronJobOutcome $launch runs the job's command */
-    public function run(callable $launch, ?\DateTimeImmutable $now = null): CronReport
+    /**
+     * @param callable(CronJob): CronJobOutcome $launch      runs the job's command
+     * @param bool                              $maintenance only the RUNS_DURING_MAINTENANCE jobs are considered
+     */
+    public function run(callable $launch, ?\DateTimeImmutable $now = null, bool $maintenance = false): CronReport
     {
         $clock = fn (): \DateTimeImmutable => ($now ?? new \DateTimeImmutable())->setTimezone($this->timezone);
         $this->save(fn () => $this->store->recordRun($clock()));
@@ -119,6 +137,9 @@ class CronRunner
         $launched = $failures = $skipped = $errors = $tolerated = [];
         $journalBlocked = null;
         foreach (self::jobs() as $job) {
+            if ($maintenance && !\in_array($job->id, self::RUNS_DURING_MAINTENANCE, true)) {
+                continue;
+            }
             $at = $clock();
             $state = $this->readState($job);
             if (!$this->isDue($job, $state, $at) || ($job->dailyAt !== null && !$this->isDue($job, $this->marker->state($job->id), $at))) {

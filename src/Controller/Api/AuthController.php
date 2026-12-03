@@ -12,6 +12,8 @@ use Symfony\Component\HttpFoundation\Request;
 use Symfony\Component\HttpFoundation\Response;
 use Symfony\Component\HttpKernel\Attribute\AsController;
 use Symfony\Component\Routing\Attribute\Route;
+use VenPosTPV\Service\Maintenance\MaintenanceMode;
+use VenPosTPV\Service\Maintenance\MaintenanceResponse;
 use VenPosTPV\Service\PrintAgent\RateLimiter;
 
 #[AsController]
@@ -41,6 +43,7 @@ final class AuthController
         #[Autowire('%env(APP_ADMIN_USER)%')] private readonly string $adminUser,
         #[Autowire('%env(APP_ADMIN_PASSWORD)%')] private readonly string $adminPassword,
         #[Autowire('%env(int:PS_DEFAULT_SHOP)%')] private readonly int $defaultShopId,
+        private readonly ?MaintenanceMode $maintenance = null,
     ) {
     }
 
@@ -273,13 +276,18 @@ final class AuthController
             return new JsonResponse(['error' => 'PIN incorrecto'], Response::HTTP_UNAUTHORIZED);
         }
 
+        $role = $row['role_name'] === 'admin' ? 'admin' : 'cashier';
+
+        // Maintenance mode: only administrators get a session (MaintenanceListener).
+        if ($role !== 'admin' && $this->maintenance?->isOn()) {
+            return MaintenanceResponse::json();
+        }
+
         // Success — reset failure counter
         $this->connection->executeStatement(
             'UPDATE user SET last_login_at = NOW(), login_failures = 0, locked_at = NULL WHERE id = ?',
             [$row['id']]
         );
-
-        $role = $row['role_name'] === 'admin' ? 'admin' : 'cashier';
 
         $session = $request->getSession();
         // R6/D2: a new session id on login (no fixation), keeping the cart.

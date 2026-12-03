@@ -9,6 +9,19 @@ pub const DEFAULT_STEPS: [Duration; 5] = [
     Duration::from_secs(30),
 ];
 
+/// While the TPV is in maintenance the agent waits what `Retry-After` says,
+/// kept between these bounds, instead of the error backoff.
+pub const MAINTENANCE_MIN_WAIT: Duration = Duration::from_secs(30);
+pub const MAINTENANCE_MAX_WAIT: Duration = Duration::from_secs(300);
+/// When the answer carries no `Retry-After`.
+pub const MAINTENANCE_DEFAULT_WAIT: Duration = Duration::from_secs(60);
+
+/// Wait before asking again during maintenance: `Retry-After` (or `default`)
+/// clamped to `[min, max]`.
+pub fn maintenance_delay(retry_after: Option<Duration>, min: Duration, max: Duration, default: Duration) -> Duration {
+    retry_after.unwrap_or(default).max(min).min(max)
+}
+
 #[derive(Debug, Clone)]
 pub struct Backoff {
     steps: Vec<Duration>,
@@ -55,5 +68,24 @@ mod tests {
         assert_eq!(got, vec![1, 2, 5, 10, 30, 30, 30]);
         b.reset();
         assert_eq!(b.next_delay().as_secs(), 1);
+    }
+
+    #[test]
+    fn maintenance_waits_follow_retry_after_between_30_s_and_5_min() {
+        let wait = |s: Option<u64>| {
+            maintenance_delay(
+                s.map(Duration::from_secs),
+                MAINTENANCE_MIN_WAIT,
+                MAINTENANCE_MAX_WAIT,
+                MAINTENANCE_DEFAULT_WAIT,
+            )
+            .as_secs()
+        };
+        assert_eq!(wait(None), 60);
+        assert_eq!(wait(Some(0)), 30);
+        assert_eq!(wait(Some(10)), 30);
+        assert_eq!(wait(Some(120)), 120);
+        assert_eq!(wait(Some(300)), 300);
+        assert_eq!(wait(Some(3600)), 300);
     }
 }

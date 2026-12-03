@@ -38,6 +38,11 @@ pub struct Timing {
     pub backoff: Vec<Duration>,
     pub key_rejected_retry: Duration,
     pub max_poll_after: Duration,
+    /// Bounds of the wait while the TPV is in maintenance (`Retry-After`).
+    pub maintenance_min_wait: Duration,
+    pub maintenance_max_wait: Duration,
+    /// Maintenance answer without `Retry-After`.
+    pub maintenance_default_wait: Duration,
 }
 
 impl Default for Timing {
@@ -52,6 +57,9 @@ impl Default for Timing {
             backoff: crate::backoff::DEFAULT_STEPS.to_vec(),
             key_rejected_retry: Duration::from_secs(30),
             max_poll_after: Duration::from_secs(30),
+            maintenance_min_wait: crate::backoff::MAINTENANCE_MIN_WAIT,
+            maintenance_max_wait: crate::backoff::MAINTENANCE_MAX_WAIT,
+            maintenance_default_wait: crate::backoff::MAINTENANCE_DEFAULT_WAIT,
         }
     }
 }
@@ -266,6 +274,9 @@ impl Runner {
                     for (id, claim) in pending {
                         match keeper_api.extend(&id, &claim) {
                             Ok(_) => tracing::debug!(job = %id, "plazo ampliado"),
+                            Err(e @ ApiError::Maintenance { .. }) => {
+                                tracing::debug!(job = %id, error = %e, "no se pudo ampliar el plazo")
+                            }
                             Err(e) => tracing::warn!(job = %id, error = %e, "no se pudo ampliar el plazo"),
                         }
                     }
@@ -302,7 +313,11 @@ impl Runner {
                         tracing::info!(job = %job.id, reason = %e, "confirmación no aceptada");
                     }
                     Err(e) => {
-                        tracing::warn!(job = %job.id, error = %e, "confirmación pendiente; se reintentará");
+                        if matches!(e, ApiError::Maintenance { .. }) {
+                            tracing::debug!(job = %job.id, error = %e, "confirmación pendiente; se reintentará");
+                        } else {
+                            tracing::warn!(job = %job.id, error = %e, "confirmación pendiente; se reintentará");
+                        }
                         self.pending_acks.push(PendingAck {
                             id: job.id.clone(),
                             claim: job.claim_token.clone(),
@@ -541,6 +556,7 @@ impl Runner {
     pub fn run(&mut self, shutdown: &Shutdown) {
         let mut backoff = Backoff::new(&self.timing.backoff);
         let mut key_warned = false;
+        let mut in_maintenance = false;
         tracing::info!(version = crate::VERSION, server = self.api.base(), "agente en marcha");
         while !shutdown.is_stopped() {
             if !self.api.has_key() {
@@ -556,7 +572,13 @@ impl Runner {
             if let Err(e) = self.report_status_if_due() {
                 tracing::debug!(error = %e, "estado de impresoras pendiente de enviar");
             }
-            let delay = match self.poll_once() {
+            let polled = self.poll_once();
+            if in_maintenance && !matches!(polled, Err(ApiError::Maintenance { .. })) {
+                in_maintenance = false;
+                backoff.reset();
+                tracing::info!("el TPV ha salido del mantenimiento");
+            }
+            let delay = match polled {
                 Ok(summary) => {
                     backoff.reset();
                     key_warned = false;
@@ -578,6 +600,25 @@ impl Runner {
                 Err(ApiError::RateLimited { retry_after }) => {
                     let d = backoff.next_delay();
                     retry_after.map_or(d, |r| r.max(d))
+                }
+                Err(e @ ApiError::Maintenance { retry_after }) => {
+                    let wait = crate::backoff::maintenance_delay(
+                        retry_after,
+                        self.timing.maintenance_min_wait,
+                        self.timing.maintenance_max_wait,
+                        self.timing.maintenance_default_wait,
+                    );
+                    if !in_maintenance {
+                        in_maintenance = true;
+                        tracing::info!(
+                            wait_s = wait.as_secs(),
+                            "el TPV está en mantenimiento; se reintentará sin avisar"
+                        );
+                    } else {
+                        tracing::debug!(wait_s = wait.as_secs(), "el TPV sigue en mantenimiento");
+                    }
+                    self.set_connection(Connection::Maintenance, Some(e.to_string()));
+                    wait
                 }
                 Err(e) => {
                     tracing::warn!(error = %e, "sin conexión con el TPV");

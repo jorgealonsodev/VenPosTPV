@@ -6,7 +6,8 @@
  * Empleados, Sincronización, Cierres de caja (the closes of the shop with their
  * Z report, to print or download again), Acerca de (with «Estado de la
  * instalación»: the installation steps still pending and why, docs/provisioning.md;
- * and «Volver a emparejar con la tienda»: TPV Connect's pairing code rewrites the
+ * «Modo mantenimiento»: only administrators use the TPV while it is on; and
+ * «Volver a emparejar con la tienda»: TPV Connect's pairing code rewrites the
  * shop keys in .env).
  *
  * It closes only with its ✕, which first saves every section changed and not saved
@@ -72,6 +73,7 @@ const SettingsModal = {
             try {
                 const resp = await ApiClient.get('/api/settings/provisioning');
                 provisioning.value = resp?.data || null;
+                if (provisioning.value && provisioning.value.maintenance) setMaintenanceState(provisioning.value.maintenance);
             } catch (e) {
                 provisioning.value = null;
                 provisioningError.value = errorText(e, 'No se pudo cargar el estado de la instalación');
@@ -85,14 +87,41 @@ const SettingsModal = {
             return step && step.status === 'blocked' ? 'Bloqueado' : 'Pendiente';
         }
 
-        // The scheduled task (tpv:cron) comes in the same answer as «cron».
-        function cronState(cron) {
+        // The scheduled task (tpv:cron) comes in the same answer as «cron»; while
+        // maintenance mode is on («maintenance») it runs nothing on purpose.
+        function cronState(cron, maintenanceState) {
+            if (maintenanceState && maintenanceState.enabled === true) return 'maintenance';
             if (!cron || !cron.last_run_at) return 'never';
             return cron.running ? 'running' : 'stopped';
         }
 
         function cronSchedule(job) {
             return job && job.daily_at ? 'cada noche, ' + job.daily_at : 'cada minuto';
+        }
+
+        // Acerca de → «Modo mantenimiento» (PUT /api/settings/maintenance, admins only):
+        // only administrators use the TPV while it is on; cashiers and print agents stop.
+        const maintenance = Vue.reactive({ enabled: false, since: null, saving: false, error: '' });
+        const MAINTENANCE_CONFIRM = 'Con el modo mantenimiento activo solo pueden entrar los administradores: los cajeros y los agentes de impresión se paran, y la tarea programada no hace nada, hasta que lo desactives. ¿Activarlo?';
+
+        function setMaintenanceState(data) {
+            maintenance.enabled = !!(data && data.enabled === true);
+            maintenance.since = maintenance.enabled && data.since ? data.since : null;
+        }
+
+        async function toggleMaintenance(enabled) {
+            if (enabled && !window.confirm(MAINTENANCE_CONFIRM)) return;
+            maintenance.saving = true;
+            maintenance.error = '';
+            try {
+                const resp = await ApiClient.setMaintenance(enabled);
+                setMaintenanceState(resp && resp.data);
+                if (provisioning.value) provisioning.value.maintenance = { enabled: maintenance.enabled, since: maintenance.since };
+            } catch (e) {
+                maintenance.error = errorText(e, 'No se pudo cambiar el modo mantenimiento');
+            } finally {
+                maintenance.saving = false;
+            }
         }
 
         // Acerca de → «Volver a emparejar con la tienda»: the code of TPV Connect's
@@ -1086,6 +1115,7 @@ const SettingsModal = {
             numbering, loadNumbering, tillNumbering, startNumberingChange, cancelNumberingChange, saveNumberingChange,
             cashCloses, loadCashCloses, printClose, pdfClose, formatMoney, formatDateTime,
             provisioning, provisioningLoading, provisioningError, loadProvisioning, provisioningLabel, cronState, cronSchedule,
+            maintenance, toggleMaintenance,
             pairing, openPairing, runPairing,
             closing, closeSettings,
             emit,
@@ -1922,7 +1952,8 @@ const SettingsModal = {
                                     <div v-if="step.status !== 'done' && step.reason" style="margin-top:4px; font-size:12px; color:var(--text3); overflow-wrap:anywhere;">{{ step.reason }}</div>
                                 </div>
                                 <div style="padding:10px 0; font-size:13px;">
-                                    <div v-if="cronState(provisioning.cron) === 'never'" style="color:var(--red); font-weight:600;">La tarea programada no se ha ejecutado nunca. Crea en el panel del hosting una tarea cada minuto con <code>tpv:cron --env=prod</code>.</div>
+                                    <div v-if="cronState(provisioning.cron, provisioning.maintenance) === 'maintenance'" style="color:var(--amber); font-weight:600;">En mantenimiento: la tarea programada no hace nada hasta que se desactive el modo mantenimiento.</div>
+                                    <div v-else-if="cronState(provisioning.cron) === 'never'" style="color:var(--red); font-weight:600;">La tarea programada no se ha ejecutado nunca. Crea en el panel del hosting una tarea cada minuto con <code>tpv:cron --env=prod</code>.</div>
                                     <div v-else-if="cronState(provisioning.cron) === 'stopped'" style="color:var(--red); font-weight:600;">La tarea programada no se ejecuta desde {{ formatDateTime(provisioning.cron.last_run_at) }}.</div>
                                     <div v-else style="color:var(--green); font-weight:600;">Tarea programada en marcha</div>
                                     <div v-for="job in (provisioning.cron && provisioning.cron.jobs) || []" :key="job.id" style="margin-top:6px; font-size:12px;">
@@ -1935,6 +1966,19 @@ const SettingsModal = {
                                 </div>
                             </div>
                             <div v-if="fiscalJournalMessage(fiscalJournal.data)" data-fiscal-journal="summary" :style="fiscalJournalTone(fiscalJournalMessage(fiscalJournal.data))" style="margin-top:10px; font-size:12px; max-width:480px; overflow-wrap:anywhere;">{{ fiscalJournalMessage(fiscalJournal.data).text }}</div>
+
+                            <div style="display:flex; align-items:center; gap:8px; font-size:13px; font-weight:600; color:var(--text); margin:24px 0 6px;">
+                                <icon name="sync" :size="16"></icon> Modo mantenimiento
+                            </div>
+                            <div style="font-size:12px; color:var(--text3); margin-bottom:12px; max-width:480px;">Mientras está activo solo pueden entrar los administradores (para probar ventas o volver a emparejar): los cajeros y los agentes de impresión se paran y la tarea programada no hace nada, hasta que lo desactives. También con <code>tpv:maintenance on|off</code>.</div>
+                            <div data-maintenance-setting style="background:var(--surface2); border-radius:12px; padding:14px 16px; max-width:480px; display:flex; align-items:center; justify-content:space-between; gap:12px;">
+                                <span style="font-size:13px; font-weight:600;" :style="maintenance.enabled ? 'color:var(--amber);' : 'color:var(--text);'">{{ maintenance.enabled ? 'Activo' + (maintenance.since ? ' desde ' + formatDateTime(maintenance.since) : '') : 'Desactivado' }}</span>
+                                <button @click="toggleMaintenance(!maintenance.enabled)" :disabled="maintenance.saving" role="switch" :aria-checked="maintenance.enabled ? 'true' : 'false'"
+                                    style="padding:8px 16px; border-radius:9px; border:1px solid var(--border); background:var(--surface); color:var(--text); cursor:pointer; font-family:inherit; font-size:13px; font-weight:600; flex-shrink:0;">
+                                    {{ maintenance.saving ? 'Guardando…' : (maintenance.enabled ? 'Desactivar' : 'Activar') }}
+                                </button>
+                            </div>
+                            <div v-if="maintenance.error" style="margin-top:8px; font-size:12px; color:var(--red); max-width:480px; overflow-wrap:anywhere;">{{ maintenance.error }}</div>
 
                             <div style="display:flex; align-items:center; gap:8px; font-size:13px; font-weight:600; color:var(--text); margin:24px 0 6px;">
                                 <icon name="sync" :size="16"></icon> Tienda PrestaShop

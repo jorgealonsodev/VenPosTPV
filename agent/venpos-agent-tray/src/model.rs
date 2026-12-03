@@ -76,6 +76,7 @@ pub fn status_line(status: Option<&AgentStatus>) -> String {
         Connection::NotPaired => "Sin emparejar".into(),
         Connection::KeyRejected => agent_core::MSG_KEY_REJECTED.into(),
         Connection::UpdateRequired => "Hay que actualizar el agente".into(),
+        Connection::Maintenance => "TPV en mantenimiento".into(),
     }
 }
 
@@ -341,6 +342,11 @@ mod tests {
         );
         assert_eq!(light_for(Some(&s)), Light::Red);
         s.printers.clear();
+        s.connection = Connection::Maintenance;
+        assert_eq!(status_line(Some(&s)), "TPV en mantenimiento");
+        assert_eq!(light_for(Some(&s)), Light::Amber);
+        s.connection = Connection::Offline;
+        assert_eq!(status_line(Some(&s)), "Sin conexión con el TPV");
         s.connection = Connection::KeyRejected;
         assert_eq!(
             status_line(Some(&s)),

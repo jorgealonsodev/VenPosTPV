@@ -10,6 +10,7 @@ use Symfony\Component\HttpFoundation\Request;
 use Symfony\Component\HttpFoundation\Response;
 use Symfony\Component\HttpKernel\Attribute\AsController;
 use VenPosTPV\Service\Db\ConnectionManagerInterface;
+use VenPosTPV\Service\Maintenance\MaintenanceMode;
 use VenPosTPV\Service\Sso\Exception\ExpiredTokenException;
 use VenPosTPV\Service\Sso\Exception\InvalidTokenException;
 use VenPosTPV\Service\Sso\Exception\ReplayedNonceException;
@@ -22,6 +23,7 @@ class SsoController
         private readonly SsoTokenVerifier $tokenVerifier,
         private readonly ConnectionManagerInterface $connectionManager,
         private readonly string $basePath = '',
+        private readonly ?MaintenanceMode $maintenance = null,
     ) {
     }
 
@@ -71,6 +73,16 @@ class SsoController
                 ['error' => 'User not configured'],
                 Response::HTTP_FORBIDDEN
             );
+        }
+
+        // Maintenance mode: only administrators get a session; anyone else is sent to the
+        // till, where MaintenanceListener answers the maintenance page. A session this
+        // browser already holds (an administrator's) is dropped, so the cashier who just
+        // signed in never works on it.
+        if ((string) $user['role'] !== 'admin' && $this->maintenance?->isOn()) {
+            $request->getSession()->invalidate();
+
+            return new RedirectResponse($this->basePath . '/app/pos');
         }
 
         // R4: the POS reads the Symfony session (its attribute bag), so the login is

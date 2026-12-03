@@ -73,6 +73,7 @@ Ve paso a paso y para en cuanto vuelva a imprimir:
 1. **¿La impresora está encendida, con papel y la tapa cerrada?** Apágala y enciéndela.
 2. **¿El icono está rojo?** El problema es la impresora: mira en Windows, Configuración → Impresoras, que no esté «en pausa» ni «sin conexión», y borra los documentos atascados en la cola.
 3. **¿El icono está ámbar?** No hay conexión con el TPV: comprueba Internet abriendo el TPV en el navegador. El agente vuelve a conectar solo en cuanto hay red.
+   Si en el icono pone **«TPV en mantenimiento»**, no hay que hacer nada: el TPV está parado a propósito. El agente vuelve a preguntar cada pocos minutos sin llenar el registro de avisos e imprime en cuanto lo reactivan; las confirmaciones pendientes se envían entonces.
 4. **¿No ves el icono?** Puede estar escondido en la flechita «^». Si no está, reinicia el ordenador; el servicio y el icono arrancan solos.
 5. **Botón derecho en el icono → Imprimir prueba.** Si la prueba sale pero los tickets no, revisa en Ajustes → Cajas que la caja usa «Agente de impresión».
 6. **Si en el icono pone «Vuelve a conectar el agente»**: genera un código nuevo en Ajustes → Cajas y empareja otra vez desde el icono → **Conectar con el TPV…**.
@@ -85,7 +86,7 @@ Ve paso a paso y para en cuanto vuelva a imprimir:
 Con el paquete `venpos-agent_<versión>_amd64.deb` de la última release de GitHub (Debian 12 o Ubuntu 22.04 o más nuevos, de 64 bits):
 
 ```
-sudo apt install ./venpos-agent_0.1.1_amd64.deb
+sudo apt install ./venpos-agent_0.1.2_amd64.deb
 sudo venpos-agent pair <código> --server https://tu-tpv
 sudo venpos-agent list-printers
 sudo venpos-agent set-printer --target ticket --cups Epson_TM-T20II   # o --device /dev/usb/lp0
@@ -145,6 +146,8 @@ Todas las rutas cuelgan de `/api/agent/v1/`. Solo aceptan `Authorization: Bearer
 | POST | `/api/agent/v1/jobs/{id}/extend` | `{claim_token}` | `{lease_until}` | 200; 404; 409 `claim_stale`; 410 |
 | PUT | `/api/agent/v1/status` | `{version, hostname, printers:[{target, name, state, detail}]}` | — | 204; 401 |
 | GET | `/api/agent/v1/update?os=&arch=&version=` | — | `{manifest:{os, arch, version, url}, signature: null}` | 200; 204 sin novedad |
+
+Mientras el TPV está en mantenimiento, todas las rutas responden 503 con `Retry-After: 300` y `{"error": "El TPV está en mantenimiento. Vuelve a intentarlo en unos minutos.", "code": "maintenance"}`. El agente lo distingue de un 503 cualquiera por `code`: muestra «TPV en mantenimiento», anota una sola línea en el registro al entrar y otra al salir, y vuelve a preguntar tras lo que diga `Retry-After`, entre 30 s y 5 min (60 s si no viene). Las confirmaciones y el estado de impresoras pendientes se guardan y se envían al salir. Emparejar durante el mantenimiento responde «El TPV está en mantenimiento. Vuelve a intentarlo cuando lo reactiven.». Un 503 sin ese `code` se sigue tratando como falta de conexión (reintentos a los 1, 2, 5, 10 y 30 s).
 
 Cualquier ruta puede responder 401 `agent_key_invalid` («Vuelve a conectar el agente desde Ajustes → Cajas») y, tras 10 claves inválidas por minuto desde la misma IP, 429 con `Retry-After: 60`.
 

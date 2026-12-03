@@ -43,6 +43,9 @@ pub enum ApiError {
     UpdateRequired,
     #[error("demasiadas peticiones; se reintentará")]
     RateLimited { retry_after: Option<Duration> },
+    /// 503 with `code: "maintenance"`: the TPV is switched off on purpose.
+    #[error("El TPV está en mantenimiento.")]
+    Maintenance { retry_after: Option<Duration> },
     #[error("código de emparejamiento no válido, caducado o ya usado")]
     PairingCodeInvalid,
     #[error("la recogida del trabajo ya no es válida")]
@@ -63,7 +66,7 @@ impl ApiError {
     pub fn is_connectivity(&self) -> bool {
         matches!(
             self,
-            ApiError::Transport(_) | ApiError::Status { status: 500..=599, .. }
+            ApiError::Transport(_) | ApiError::Maintenance { .. } | ApiError::Status { status: 500..=599, .. }
         )
     }
 }
@@ -485,11 +488,21 @@ pub fn error_code(text: &str) -> Option<String> {
         .map(|s| crate::truncate_chars(s, 64))
 }
 
+/// The maintenance body carries a sentence in `error`, so its `code` is read
+/// on its own (an [`error_code`] lookup would return the sentence).
+fn is_maintenance(text: &str) -> bool {
+    serde_json::from_str::<serde_json::Value>(text)
+        .ok()
+        .and_then(|v| v.get("code").and_then(|c| c.as_str()).map(|c| c == "maintenance"))
+        .unwrap_or(false)
+}
+
 fn common_error(status: u16, text: &str, retry_after: Option<Duration>) -> ApiError {
     match status {
         401 => ApiError::Unauthorized,
         426 => ApiError::UpdateRequired,
         429 => ApiError::RateLimited { retry_after },
+        503 if is_maintenance(text) => ApiError::Maintenance { retry_after },
         _ => ApiError::Status {
             status,
             code: error_code(text),
@@ -543,6 +556,45 @@ mod tests {
     #[test]
     fn client_refuses_plain_http_servers() {
         assert!(ApiClient::new("http://tpv.example.com", None, &HttpTiming::default(), ProxyMode::None).is_err());
+    }
+
+    #[test]
+    fn maintenance_503_is_recognised_by_its_code() {
+        let body =
+            r#"{"error":"El TPV está en mantenimiento. Vuelve a intentarlo en unos minutos.","code":"maintenance"}"#;
+        let five_min = Some(Duration::from_secs(300));
+        assert!(matches!(
+            common_error(503, body, five_min),
+            ApiError::Maintenance { retry_after } if retry_after == five_min
+        ));
+        assert!(matches!(
+            common_error(503, body, None),
+            ApiError::Maintenance { retry_after: None }
+        ));
+        assert_eq!(
+            common_error(503, body, None).to_string(),
+            "El TPV está en mantenimiento."
+        );
+        // Only a 503 with that code is maintenance.
+        assert!(matches!(
+            common_error(503, r#"{"error":"x","code":"print_agent_unavailable"}"#, None),
+            ApiError::Status { status: 503, .. }
+        ));
+        assert!(matches!(
+            common_error(503, "", None),
+            ApiError::Status { status: 503, .. }
+        ));
+        assert!(matches!(
+            common_error(500, body, None),
+            ApiError::Status { status: 500, .. }
+        ));
+        // Other answers keep their meaning.
+        assert!(matches!(common_error(401, body, None), ApiError::Unauthorized));
+        assert!(matches!(common_error(426, "", None), ApiError::UpdateRequired));
+        assert!(matches!(
+            common_error(429, "", five_min),
+            ApiError::RateLimited { retry_after } if retry_after == five_min
+        ));
     }
 
     #[test]
