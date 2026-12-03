@@ -685,4 +685,28 @@ final class CatalogSyncServiceTest extends TestCase
 
         $this->assertSame(['lock', 'unlock'], $events);
     }
+
+    /** The manual click passes a short wait; the cron and the timer keep the default. */
+    public function testTheStockSyncWaitsForTheCatalogLockAsLongAsItIsTold(): void
+    {
+        $waits = [];
+        $conn = $this->createMock(Connection::class);
+        $conn->method('isTransactionActive')->willReturn(true);
+        $conn->method('executeStatement')->willReturn(1);
+        $conn->method('fetchOne')->willReturnCallback(static function (string $sql, array $params = []) use (&$waits): mixed {
+            if (str_contains($sql, 'GET_LOCK')) {
+                $waits[] = $params[0];
+            }
+
+            return 1;
+        });
+        $apiClient = $this->createMockApiClient();
+        $apiClient->method('getStockAvailables')->willReturn([]);
+        $service = new CatalogSyncService($apiClient, $conn, $this->createMockSyncLogRepo());
+
+        $service->syncStock();
+        $service->syncStock(2);
+
+        $this->assertSame([CatalogSyncService::STOCK_LOCK_WAIT_SECONDS, 2], $waits);
+    }
 }

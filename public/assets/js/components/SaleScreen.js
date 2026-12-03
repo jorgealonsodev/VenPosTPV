@@ -312,14 +312,9 @@ const SaleScreen = {
             try {
                 const response = await ApiClient.syncNow(true);
                 const data = (response && response.data) || {};
-                const uploaded = data.outbox ? data.outbox.uploaded : 0;
-                const newProducts = ApiClient.newProductsText(data);
-                if (data.catalog_error) {
-                    notify('Sin conexión con PrestaShop: las ventas pendientes se subirán solas', 'var(--orange)');
-                } else {
-                    const synced = uploaded > 0 ? 'Sincronizado: ' + uploaded + ' operaciones subidas' : 'Sincronizado';
-                    notify(newProducts ? synced + '. ' + newProducts : synced, data.new_products_error ? 'var(--orange)' : 'var(--primary)');
-                }
+                // The new products are reported even when the stock refresh failed.
+                const notice = ApiClient.syncNowNotice(data);
+                notify(notice.text, notice.warning ? 'var(--orange)' : 'var(--primary)');
                 useSession.refreshOutbox();
                 setTimeout(async () => {
                     try {

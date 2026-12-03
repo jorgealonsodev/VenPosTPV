@@ -188,14 +188,27 @@ sync and this import write only while holding one MySQL named lock
 catalog), always taken after their PrestaShop reads: the full sync waits up to
 120 s for it, the stock sync 10 s, a click 3 s. A click that cannot get it imports
 nothing and answers `new_products_busy: true` («Se está cargando el catálogo:
-vuelve a pulsar en unos minutos»). One call imports at most 50 products and 150
-price requests (the first product always whole, whatever its combinations), and
-starts no PrestaShop read after 15 s; a click that has run more than 15 s leaves
-the stock refresh to the cron (`stock_skipped: true`). The response carries
-`new_products: {imported, remaining}` (or `new_products_error`, while the upload
-and the stock refresh still happen) and the till says «N productos nuevos traídos
-de PrestaShop» and, when more remain, «Quedan N: vuelve a pulsar Sincronizar». The
-timer call never imports anything.
+vuelve a pulsar en unos minutos»); that click also skips the stock refresh
+(`stock_skipped_reason: "catalog_busy"`, not an error).
+
+The whole click has one deadline, counted from the start of the request so it ends
+within the hosting's 35 s: the import starts no PrestaShop request after 18 s
+(including the per-product price requests: a product whose prices do not all fit
+is not imported in that click and stays remaining), then waits at most 3 s for the
+lock and writes; the stock refresh only starts before 15 s and waits at most 3 s
+for the lock (`stock_skipped_reason: "click_deadline"` otherwise; the cron's minute
+job refreshes it). One call imports at most 50 products and 150 price requests; a
+product with more than 149 combinations never fits a click and is left to the
+nightly full load (`deferred`). An id the light read lists but the full read does
+not return is skipped and not counted as remaining; the next missing ids take its
+place. The response carries `new_products: {imported, remaining, deferred}` or a
+fixed Spanish `new_products_error` with `new_products_error_code` (`catalog_busy`,
+`import_failed`, `click_deadline`; the cause of a failure is logged on the server,
+never returned), while the upload and the stock refresh still happen. The till
+says «N productos nuevos traídos de PrestaShop», «Quedan N: vuelve a pulsar
+Sincronizar» when more remain and «N productos con muchas tallas o colores
+llegarán con la carga de la noche», also when the stock refresh failed. The timer
+call never imports anything.
 
 ### Stock of operations not uploaded yet
 

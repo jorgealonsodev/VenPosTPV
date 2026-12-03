@@ -218,7 +218,7 @@ final class CatalogMissingProductsImportTest extends TestCase
 
         $result = $this->service($api, $conn)->importMissingProducts();
 
-        $this->assertSame(['imported' => 1, 'remaining' => 0], $result);
+        $this->assertSame(['imported' => 1, 'remaining' => 0, 'deferred' => 0], $result);
     }
 
     public function testNothingMissingAsksPrestaShopForTheIdsOnlyAndWritesNothing(): void
@@ -231,7 +231,7 @@ final class CatalogMissingProductsImportTest extends TestCase
         $api->expects($this->never())->method('getProductsByIds');
         $api->expects($this->never())->method('getAuthoritativePrices');
 
-        $this->assertSame(['imported' => 0, 'remaining' => 0], $this->service($api, $conn)->importMissingProducts());
+        $this->assertSame(['imported' => 0, 'remaining' => 0, 'deferred' => 0], $this->service($api, $conn)->importMissingProducts());
     }
 
     public function testOneClickImportsAtMostTheCapAndReportsHowManyRemain(): void
@@ -247,7 +247,7 @@ final class CatalogMissingProductsImportTest extends TestCase
 
         $result = $this->service($api, $conn)->importMissingProducts();
 
-        $this->assertSame(['imported' => CatalogSyncService::MISSING_PRODUCTS_PER_SYNC, 'remaining' => 7], $result);
+        $this->assertSame(['imported' => CatalogSyncService::MISSING_PRODUCTS_PER_SYNC, 'remaining' => 7, 'deferred' => 0], $result);
     }
 
     /**
@@ -278,7 +278,7 @@ final class CatalogMissingProductsImportTest extends TestCase
 
         $result = $this->service($api, $conn)->importMissingProducts();
 
-        $this->assertSame(['imported' => 1, 'remaining' => 2], $result);
+        $this->assertSame(['imported' => 1, 'remaining' => 2, 'deferred' => 0], $result);
         $this->assertSame($budget, $requests);
         $this->assertSame([2], $this->writtenIds('catalog_product'));
         $this->assertNotContains(3001, $this->writtenIds('catalog_combination'));
@@ -309,7 +309,7 @@ final class CatalogMissingProductsImportTest extends TestCase
 
         $result = $this->service($api, $conn)->importMissingProducts();
 
-        $this->assertSame(['imported' => 1, 'remaining' => 0], $result);
+        $this->assertSame(['imported' => 1, 'remaining' => 0, 'deferred' => 0], $result);
         $this->assertNotContains(20, $this->written('catalog_combination'));
         $this->assertContains(30, $this->written('catalog_combination'));
         $this->assertSame([30, 'Talla', 'M', null], $this->written('catalog_combination_attribute'));
@@ -332,7 +332,7 @@ final class CatalogMissingProductsImportTest extends TestCase
         $api->method('getCombinationsByProductIds')->willReturn([]);
         $api->method('getStockAvailablesByProductIds')->willReturn([]);
 
-        $this->assertSame(['imported' => 1, 'remaining' => 0], $this->service($api, $conn, $log)->importMissingProducts());
+        $this->assertSame(['imported' => 1, 'remaining' => 0, 'deferred' => 0], $this->service($api, $conn, $log)->importMissingProducts());
         $this->assertSame(2, $this->written('catalog_product')[0]);
     }
 
@@ -406,7 +406,7 @@ final class CatalogMissingProductsImportTest extends TestCase
             }
         };
 
-        $this->assertSame(['imported' => 2, 'remaining' => 1], $service->importMissingProducts());
+        $this->assertSame(['imported' => 2, 'remaining' => 1, 'deferred' => 0], $service->importMissingProducts());
         $this->assertSame([2, 3], $this->writtenIds('catalog_product'));
     }
 
@@ -461,6 +461,126 @@ final class CatalogMissingProductsImportTest extends TestCase
             }
         };
 
-        $this->assertSame(['imported' => 0, 'remaining' => 2], $service->importMissingProducts());
+        $this->assertSame(['imported' => 0, 'remaining' => 2, 'deferred' => 0], $service->importMissingProducts());
+    }
+
+    /** A service whose clock is $clock (seconds), moved by the PrestaShop mocks. */
+    private function serviceAtClock(PrestaShopApiClient $api, Connection $conn, float &$clock): CatalogSyncService
+    {
+        return new class($api, $conn, $this->createMock(SyncLogRepository::class), $clock) extends CatalogSyncService {
+            public function __construct(PrestaShopApiClient $api, Connection $conn, SyncLogRepository $log, private float &$clock)
+            {
+                parent::__construct($api, $conn, $log);
+            }
+
+            protected function now(): float
+            {
+                return $this->clock;
+            }
+        };
+    }
+
+    /**
+     * The deadline holds for the first product too: one whose prices do not fit in
+     * the time left is not imported in this click (it stays remaining), and the
+     * click writes nothing half priced.
+     */
+    public function testTheDeadlineAppliesToTheFirstProductToo(): void
+    {
+        $conn = $this->connection(localProductIds: [], localCategoryIds: [6]);
+        $conn->expects($this->never())->method('beginTransaction');
+        $api = $this->createMock(PrestaShopApiClient::class);
+        $api->method('getProductReferences')->willReturn([['id' => 2, 'reference' => 'A']]);
+        $api->method('getProductsByIds')->willReturn(self::products(2));
+        $api->method('getCombinationsByProductIds')->willReturn(array_map(static fn (int $i): array => ['id' => 20 + $i, 'id_product' => 2, 'price' => '0'], range(1, 5)));
+        $api->method('getProductOptions')->willReturn([]);
+        $api->method('getProductOptionValues')->willReturn([]);
+        $api->method('getStockAvailablesByProductIds')->willReturn([]);
+        $clock = 1000.0;
+        $requests = 0;
+        $api->method('getAuthoritativePrices')->willReturnCallback(static function () use (&$clock, &$requests): array {
+            ++$requests;
+            $clock += 4; // a slow shop: 6 requests would take 24 s
+
+            return ['ttc' => 1.21, 'net' => 1.0];
+        });
+
+        $result = $this->serviceAtClock($api, $conn, $clock)->importMissingProducts(1000.0 + 10);
+
+        $this->assertSame(['imported' => 0, 'remaining' => 1, 'deferred' => 0], $result);
+        $this->assertSame(3, $requests, 'it stops at the deadline, inside the product');
+    }
+
+    public function testTheGivenDeadlineIsTheOneThatCounts(): void
+    {
+        $conn = $this->connection(localProductIds: [], localCategoryIds: [6]);
+        $conn->expects($this->never())->method('beginTransaction');
+        $api = $this->createMock(PrestaShopApiClient::class);
+        $api->method('getProductReferences')->willReturn([['id' => 2, 'reference' => 'A']]);
+        $api->expects($this->once())->method('getProductsByIds')->willReturn(self::products(2));
+        $api->expects($this->never())->method('getCombinationsByProductIds');
+        $clock = 1000.0;
+
+        // The controller's click deadline already passed (a slow outbox upload).
+        $this->assertSame(['imported' => 0, 'remaining' => 1, 'deferred' => 0], $this->serviceAtClock($api, $conn, $clock)->importMissingProducts(999.0));
+    }
+
+    /**
+     * A product with more sizes and colours than one click can price never fits:
+     * it is left to the nightly full load (reported apart, not as remaining) and
+     * the products after it are imported.
+     */
+    public function testAProductWithMoreCombinationsThanAClickCanPriceIsLeftToTheNightlyLoad(): void
+    {
+        $budget = CatalogSyncService::MISSING_PRODUCT_PRICE_REQUESTS_PER_SYNC;
+        $conn = $this->connection(localProductIds: [], localCategoryIds: [6]);
+        $api = $this->createMock(PrestaShopApiClient::class);
+        $api->method('getProductReferences')->willReturn([['id' => 2, 'reference' => 'A'], ['id' => 3, 'reference' => 'B']]);
+        $api->method('getProductsByIds')->willReturn(self::products(2, 3));
+        $combinations = array_map(static fn (int $i): array => ['id' => 1000 + $i, 'id_product' => 2, 'price' => '0'], range(1, $budget));
+        $combinations[] = ['id' => 3001, 'id_product' => 3, 'price' => '0'];
+        $api->method('getCombinationsByProductIds')->willReturn($combinations);
+        $api->method('getProductOptions')->willReturn([]);
+        $api->method('getProductOptionValues')->willReturn([]);
+        $api->method('getStockAvailablesByProductIds')->willReturn([]);
+        $priced = [];
+        $api->method('getAuthoritativePrices')->willReturnCallback(static function (int $productId) use (&$priced): array {
+            $priced[] = $productId;
+
+            return ['ttc' => 1.21, 'net' => 1.0];
+        });
+
+        $result = $this->service($api, $conn)->importMissingProducts();
+
+        $this->assertSame(['imported' => 1, 'remaining' => 0, 'deferred' => 1], $result);
+        $this->assertSame([3, 3], $priced, 'not one request is spent on the product that cannot fit');
+        $this->assertSame([3], $this->writtenIds('catalog_product'));
+    }
+
+    /**
+     * An id the light read lists but the full read does not return (deactivated
+     * meanwhile) is not reported as remaining forever, and the click moves past it
+     * to the next missing ids.
+     */
+    public function testIdsPrestaShopDoesNotReturnAreSkippedAndTheNextOnesFillTheClick(): void
+    {
+        $cap = CatalogSyncService::MISSING_PRODUCTS_PER_SYNC;
+        $missing = range(2, $cap + 3); // cap + 2 missing ids
+        $conn = $this->connection(localProductIds: [], localCategoryIds: [6]);
+        $api = $this->createMock(PrestaShopApiClient::class);
+        $api->method('getProductReferences')->willReturn(array_map(static fn (int $id): array => ['id' => $id, 'reference' => 'R' . $id], $missing));
+        $asked = [];
+        $api->method('getProductsByIds')->willReturnCallback(static function (array $ids) use (&$asked): array {
+            $asked[] = $ids;
+
+            return self::products(...array_values(array_diff($ids, [2, 3])));
+        });
+        $api->method('getCombinationsByProductIds')->willReturn([]);
+        $api->method('getStockAvailablesByProductIds')->willReturn([]);
+
+        $result = $this->service($api, $conn)->importMissingProducts();
+
+        $this->assertSame(['imported' => $cap, 'remaining' => 0, 'deferred' => 0], $result);
+        $this->assertSame([$cap + 2, $cap + 3], $asked[1], 'the next ids fill the places of the unreturned ones');
     }
 }

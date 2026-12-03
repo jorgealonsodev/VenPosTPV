@@ -270,18 +270,37 @@ const ApiClient = (function () {
         syncNow: (manual = false) => request('/api/sync/now', { method: 'POST', body: JSON.stringify(manual === true ? { manual: true } : {}) }),
         // The manual sync also brings the products created in PrestaShop that the till
         // lacks, a bounded batch per click: what to tell the cashier ('' = nothing).
+        // new_products_error is always one of the server's fixed messages.
         newProductsText: (data) => {
-            // The full sync is writing the catalog (new_products_busy): the server's own message.
-            if (data && data.new_products_busy) return 'Se está cargando el catálogo: vuelve a pulsar en unos minutos';
-            if (data && data.new_products_error) return 'No se pudieron traer los productos nuevos de PrestaShop';
+            if (data && data.new_products_error) return String(data.new_products_error);
             const report = (data && data.new_products) || {};
             const imported = Number(report.imported || 0);
             const remaining = Number(report.remaining || 0);
-            if (imported === 0) {
-                return remaining > 0 ? 'Quedan ' + remaining + ' productos nuevos: vuelve a pulsar Sincronizar' : '';
+            const deferred = Number(report.deferred || 0);
+            const parts = [];
+            if (imported > 0) {
+                parts.push(imported === 1 ? '1 producto nuevo traído de PrestaShop' : imported + ' productos nuevos traídos de PrestaShop');
             }
-            const text = imported === 1 ? '1 producto nuevo traído de PrestaShop' : imported + ' productos nuevos traídos de PrestaShop';
-            return remaining > 0 ? text + '. Quedan ' + remaining + ': vuelve a pulsar Sincronizar' : text;
+            if (remaining > 0) {
+                parts.push(imported > 0 ? 'Quedan ' + remaining + ': vuelve a pulsar Sincronizar' : 'Quedan ' + remaining + ' productos nuevos: vuelve a pulsar Sincronizar');
+            }
+            if (deferred > 0) {
+                parts.push(deferred === 1
+                    ? '1 producto con muchas tallas o colores llegará con la carga de la noche'
+                    : deferred + ' productos con muchas tallas o colores llegarán con la carga de la noche');
+            }
+            return parts.join('. ');
+        },
+        // The header button's notice after a manual sync: the uploads or the lost
+        // connection, then always the new products; orange when anything went wrong.
+        syncNowNotice: (data) => {
+            const d = data || {};
+            const uploaded = d.outbox ? Number(d.outbox.uploaded || 0) : 0;
+            const base = d.catalog_error
+                ? 'Sin conexión con PrestaShop: las ventas pendientes se subirán solas'
+                : (uploaded > 0 ? 'Sincronizado: ' + uploaded + ' operaciones subidas' : 'Sincronizado');
+            const products = ApiClient.newProductsText(d);
+            return { text: products ? base + '. ' + products : base, warning: Boolean(d.catalog_error || d.new_products_error) };
         },
         terminalGet: (id) => request('/api/terminal/' + encodeURIComponent(id), { method: 'GET' }),
         terminalUpdate: (id, body) => request('/api/terminal/' + encodeURIComponent(id), { method: 'PUT', body: JSON.stringify(body) }),

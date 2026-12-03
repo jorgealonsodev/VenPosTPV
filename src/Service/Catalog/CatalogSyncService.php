@@ -36,6 +36,9 @@ class CatalogSyncService
      */
     public const MISSING_PRODUCTS_SECONDS_PER_SYNC = 15;
 
+    /** Reads of the product data one click makes at most to fill its batch (importMissingProducts). */
+    public const PRODUCT_READS_PER_SYNC = 3;
+
     /** How long a click waits for CatalogWriteLock before giving up (it says so). */
     public const IMPORT_LOCK_WAIT_SECONDS = 3;
 
@@ -182,20 +185,26 @@ class CatalogSyncService
      * Bounded per call, so the web request stays well within the hosting's time
      * limit: at most MISSING_PRODUCTS_PER_SYNC products,
      * MISSING_PRODUCT_PRICE_REQUESTS_PER_SYNC price requests (one per product and
-     * per combination) and MISSING_PRODUCTS_SECONDS_PER_SYNC seconds of reading;
-     * the rest come with the next call. The POS timer never calls it
-     * (SyncStatusController: only the button's {"manual": true}).
+     * per combination), and no PrestaShop request starts after $deadline (default:
+     * MISSING_PRODUCTS_SECONDS_PER_SYNC from now; the controller passes its click
+     * deadline). The rest come with the next call. A product whose prices do not
+     * fit before the deadline is not imported in this call; one with more
+     * combinations than MISSING_PRODUCT_PRICE_REQUESTS_PER_SYNC never fits a click
+     * and is left to the nightly full load ("deferred"). The POS timer never calls
+     * it (SyncStatusController: only the button's {"manual": true}).
      *
-     * @return array{imported: int, remaining: int}
+     * @param float|null $deadline absolute time (as now()) after which no read starts
+     *
+     * @return array{imported: int, remaining: int, deferred: int}
      *
      * @throws CatalogSyncException       when PrestaShop cannot be read or the write fails;
      *                                    nothing is written then
      * @throws CatalogWriteBusyException when another catalog write keeps CatalogWriteLock
      *                                    longer than IMPORT_LOCK_WAIT_SECONDS
      */
-    public function importMissingProducts(): array
+    public function importMissingProducts(?float $deadline = null): array
     {
-        $startedAt = $this->now();
+        $deadline ??= $this->now() + self::MISSING_PRODUCTS_SECONDS_PER_SYNC;
         try {
             $remote = $this->withoutGenericFreeItemProducts($this->apiClient->getProductReferences(), [], [])[0];
             $local = array_fill_keys(array_map('intval', $this->connection->fetchFirstColumn('SELECT id FROM catalog_product')), true);
@@ -207,36 +216,63 @@ class CatalogSyncService
                 }
             }
             if ($missing === []) {
-                return ['imported' => 0, 'remaining' => 0];
+                return ['imported' => 0, 'remaining' => 0, 'deferred' => 0];
             }
             sort($missing);
-            $batch = \array_slice($missing, 0, self::MISSING_PRODUCTS_PER_SYNC);
 
-            // Every read starts only within the time budget; once it is spent the
-            // click stops before writing and reports the products as remaining.
-            $nothingYet = ['imported' => 0, 'remaining' => \count($missing)];
-            $products = $this->apiClient->getProductsByIds($batch);
-            if ($this->budgetSpent($startedAt)) {
+            // Up to the cap, in id order. An id the full read does not return
+            // (deactivated meanwhile) is neither counted as remaining nor allowed to
+            // hold a place: the next missing ids fill it.
+            $products = [];
+            $unreturned = 0;
+            $offset = 0;
+            for ($read = 0; $read < self::PRODUCT_READS_PER_SYNC && \count($products) < self::MISSING_PRODUCTS_PER_SYNC && $offset < \count($missing); ++$read) {
+                if ($read > 0 && $this->pastDeadline($deadline)) {
+                    break;
+                }
+                $ids = \array_slice($missing, $offset, self::MISSING_PRODUCTS_PER_SYNC - \count($products));
+                $offset += \count($ids);
+                $returned = $this->withoutGenericFreeItemProducts($this->apiClient->getProductsByIds($ids), [], [])[0];
+                $returned = array_values(array_filter($returned, static fn (array $p): bool => \in_array((int) ($p['id'] ?? 0), $ids, true)));
+                $unreturned += \count($ids) - \count($returned);
+                array_push($products, ...$returned);
+            }
+
+            // Every read starts only before the deadline; once it passes the click
+            // stops before writing and reports the products as remaining.
+            $nothingYet = ['imported' => 0, 'remaining' => \count($missing) - $unreturned, 'deferred' => 0];
+            if ($products === [] || $this->pastDeadline($deadline)) {
                 return $nothingYet;
             }
-            $combinations = $this->apiClient->getCombinationsByProductIds($batch);
+            $combinations = $this->apiClient->getCombinationsByProductIds(array_map(static fn (array $p): int => (int) $p['id'], $products));
             [$products, $combinations] = $this->withoutGenericFreeItemProducts($products, $combinations, []);
-            $batchIds = array_map(static fn (array $p): int => (int) $p['id'], $products);
-            if ($batchIds === []) {
+
+            // A product with more combinations than one click can price never fits:
+            // the nightly full load brings it (until prices are read in batches).
+            $perProduct = [];
+            foreach ($combinations as $comb) {
+                $perProduct[(int) ($comb['id_product'] ?? 0)] = ($perProduct[(int) ($comb['id_product'] ?? 0)] ?? 0) + 1;
+            }
+            $fits = static fn (array $p): bool => 1 + ($perProduct[(int) $p['id']] ?? 0) <= self::MISSING_PRODUCT_PRICE_REQUESTS_PER_SYNC;
+            $deferred = \count($products);
+            $products = array_values(array_filter($products, $fits));
+            $deferred -= \count($products);
+            $productIds = array_map(static fn (array $p): int => (int) $p['id'], $products);
+            $combinations = array_values(array_filter($combinations, static fn (array $c): bool => \in_array((int) ($c['id_product'] ?? 0), $productIds, true)));
+            $nothingYet = ['imported' => 0, 'remaining' => $nothingYet['remaining'] - $deferred, 'deferred' => $deferred];
+            if ($products === [] || $this->pastDeadline($deadline)) {
                 return $nothingYet;
             }
-            if ($this->budgetSpent($startedAt)) {
-                return $nothingYet;
-            }
-            $stockAvailables = $this->withoutGenericFreeItemProducts([], [], $this->apiClient->getStockAvailablesByProductIds($batchIds))[2];
+
+            $stockAvailables = $this->withoutGenericFreeItemProducts([], [], $this->apiClient->getStockAvailablesByProductIds($productIds))[2];
 
             $valueMap = [];
             if ($combinations !== []) {
-                if ($this->budgetSpent($startedAt)) {
+                if ($this->pastDeadline($deadline)) {
                     return $nothingYet;
                 }
                 $options = $this->apiClient->getProductOptions();
-                if ($this->budgetSpent($startedAt)) {
+                if ($this->pastDeadline($deadline)) {
                     return $nothingYet;
                 }
                 $valueMap = self::optionValueMap($options, $this->apiClient->getProductOptionValues());
@@ -250,14 +286,17 @@ class CatalogSyncService
             ));
             $newCategoryIds = array_values(array_diff($categoryIds, $knownCategories));
             sort($newCategoryIds);
-            if ($newCategoryIds !== [] && $this->budgetSpent($startedAt)) {
+            if ($newCategoryIds !== [] && $this->pastDeadline($deadline)) {
                 return $nothingYet;
             }
             $categories = $newCategoryIds === [] ? [] : $this->apiClient->getCategoriesByIds($newCategoryIds);
 
-            // The prices last: they stop at the budget, and only the priced products
-            // (always the first one, whole, however many combinations it has) are kept.
-            [$products, $combinations, $prices] = $this->priceWithinBudget($products, $combinations, $startedAt);
+            // The prices last: only the products fully priced before the deadline
+            // and within the request cap are kept, the first one included.
+            [$products, $combinations, $prices] = $this->priceWithinBudget($products, $combinations, $deadline);
+            if ($products === []) {
+                return $nothingYet;
+            }
             $productIds = array_map(static fn (array $p): int => (int) $p['id'], $products);
             $stockAvailables = array_values(array_filter($stockAvailables, static fn (array $s): bool => \in_array((int) ($s['id_product'] ?? 0), $productIds, true)));
         } catch (CatalogSyncException $e) {
@@ -266,7 +305,7 @@ class CatalogSyncService
             throw CatalogSyncException::fromPrevious($e);
         }
 
-        $remaining = \count($missing) - \count($products);
+        $remaining = $nothingYet['remaining'] - \count($products);
 
         if (!$this->connection->isTransactionActive()) {
             $this->connection->close();
@@ -319,21 +358,21 @@ class CatalogSyncService
             $lock->release();
         }
 
-        return ['imported' => \count($imported), 'remaining' => $remaining];
+        return ['imported' => \count($imported), 'remaining' => $remaining, 'deferred' => $deferred];
     }
 
     /**
      * Prices the products in id order with their combinations (one request each),
-     * stopping before the next product once MISSING_PRODUCT_PRICE_REQUESTS_PER_SYNC
-     * requests or MISSING_PRODUCTS_SECONDS_PER_SYNC seconds since $startedAt would
-     * be exceeded; always the first one. Only the priced products are kept.
+     * stopping once MISSING_PRODUCT_PRICE_REQUESTS_PER_SYNC requests would be
+     * exceeded or $deadline passes, the first product included. Only the products
+     * whose prices were all asked are kept.
      *
      * @param list<array<string, mixed>> $products
      * @param list<array<string, mixed>> $combinations
      *
      * @return array{0: list<array<string, mixed>>, 1: list<array<string, mixed>>, 2: array{products: array<int, array{ttc: float|null, net: float|null}>, combinations: array<int, array{ttc: float|null, net: float|null}>}}
      */
-    private function priceWithinBudget(array $products, array $combinations, float $startedAt): array
+    private function priceWithinBudget(array $products, array $combinations, float $deadline): array
     {
         usort($products, static fn (array $a, array $b): int => (int) $a['id'] <=> (int) $b['id']);
         $byProduct = [];
@@ -349,12 +388,26 @@ class CatalogSyncService
             $productId = (int) $product['id'];
             $productCombinations = $byProduct[$productId] ?? [];
             $cost = 1 + \count($productCombinations);
-            $overBudget = $requests + $cost > self::MISSING_PRODUCT_PRICE_REQUESTS_PER_SYNC
-                || $this->budgetSpent($startedAt);
-            if ($kept !== [] && $overBudget) {
+            if ($requests + $cost > self::MISSING_PRODUCT_PRICE_REQUESTS_PER_SYNC) {
                 break;
             }
-            $productPrices = $this->fetchAuthoritativePrices([$product], $productCombinations);
+
+            // Each request starts only before the deadline: a product whose prices
+            // do not all fit is dropped from this click, never written half priced.
+            $productPrices = ['products' => [], 'combinations' => []];
+            foreach ([0, ...array_map(static fn (array $c): int => (int) ($c['id'] ?? 0), $productCombinations)] as $combinationId) {
+                if ($this->pastDeadline($deadline)) {
+                    break 2;
+                }
+                if ($combinationId === 0) {
+                    $productPrices['products'] += $this->fetchAuthoritativePrices([$product], [])['products'];
+                } elseif ($combinationId > 0) {
+                    $combinationPrices = $this->fetchAuthoritativePrice($productId, $combinationId);
+                    if ($combinationPrices !== null) {
+                        $productPrices['combinations'][$combinationId] = $combinationPrices;
+                    }
+                }
+            }
             $prices['products'] += $productPrices['products'];
             $prices['combinations'] += $productPrices['combinations'];
             $kept[] = $product;
@@ -366,9 +419,9 @@ class CatalogSyncService
     }
 
     /** @phpstan-impure the clock moves between calls */
-    private function budgetSpent(float $startedAt): bool
+    private function pastDeadline(float $deadline): bool
     {
-        return $this->now() - $startedAt > self::MISSING_PRODUCTS_SECONDS_PER_SYNC;
+        return $this->now() > $deadline;
     }
 
     /**
@@ -580,9 +633,12 @@ class CatalogSyncService
     }
 
     /**
+     * @param int $lockWaitSeconds how long to wait for CatalogWriteLock (a manual
+     *                             click passes less than the cron's default)
+     *
      * @return array{stock: int}
      */
-    public function syncStock(): array
+    public function syncStock(int $lockWaitSeconds = self::STOCK_LOCK_WAIT_SECONDS): array
     {
         // Read before the write lock and transaction, like the full sync: the lock is
         // held only while writing.
@@ -592,7 +648,7 @@ class CatalogSyncService
             throw CatalogSyncException::fromPrevious($e);
         }
 
-        $lock = $this->acquireWriteLock(self::STOCK_LOCK_WAIT_SECONDS);
+        $lock = $this->acquireWriteLock($lockWaitSeconds);
         $this->connection->beginTransaction();
 
         try {

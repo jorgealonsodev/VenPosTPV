@@ -15,7 +15,7 @@ Objective: a catalog sync that stays fast and correct with ~8000 products. Branc
 
 ## Tasks
 
-- T1 (S1, S2): manual sync imports missing products. Route: delegated (writer, context backstop). Status: done, Unit 1564 OK; pending independent verifier (risk 1, 3, 4).
+- T1 (S1, S2): manual sync imports missing products. Route: delegated (writer, context backstop). Commits be3168a, 95e6176 (deadlock fix after verifier: S1 PASS, S2 blocker on empty catalog_stock). Native review approved and acknowledged (lineage review-c45927630b7bb8ac). Follow-up for the review warnings done (one click deadline, deferred big products, fixed error text, unreturned ids). Status: done, pending deploy.
 - T2 (S3): module batched-price endpoint + TPV client using it in the full sync. Route: TBD. Status: pending (after T1: same files). Needs a new tpvconnect version installed on the shop.
 - T3 (S4): incremental sync, nightly batched price refresh and deletion reconciliation. Route: TBD. Status: pending (after T2).
 

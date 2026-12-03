@@ -235,7 +235,7 @@ final class CatalogSyncEndToEndTest extends TestCase
             new SyncLogRepository($this->connection),
         );
 
-        self::assertSame(['imported' => 1, 'remaining' => 0], $syncService->importMissingProducts());
+        self::assertSame(['imported' => 1, 'remaining' => 0, 'deferred' => 0], $syncService->importMissingProducts());
 
         self::assertSame('Local name', $this->connection->fetchOne('SELECT name FROM catalog_product WHERE id = 1'));
         self::assertSame(7, (int) $this->connection->fetchOne('SELECT quantity FROM catalog_stock WHERE id_product = 1'));
@@ -249,7 +249,7 @@ final class CatalogSyncEndToEndTest extends TestCase
 
         // A second click finds nothing missing: one light request, nothing written twice.
         $urls = [];
-        self::assertSame(['imported' => 0, 'remaining' => 0], $syncService->importMissingProducts());
+        self::assertSame(['imported' => 0, 'remaining' => 0, 'deferred' => 0], $syncService->importMissingProducts());
         self::assertCount(1, $urls);
         self::assertSame(1, (int) $this->connection->fetchOne('SELECT COUNT(*) FROM catalog_combination_attribute WHERE combination_id = 20'));
     }
