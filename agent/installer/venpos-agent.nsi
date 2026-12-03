@@ -1,7 +1,7 @@
 ﻿; VenPos Agent installer (PRD I1, I2, AC9). Unsigned on purpose (I2).
 ;
 ; Build (from agent/, after ./build.sh or cargo build --release):
-;   makensis -INPUTCHARSET UTF8 -DVERSION=0.1.1 installer/venpos-agent.nsi
+;   makensis -INPUTCHARSET UTF8 -DVERSION=0.1.2 installer/venpos-agent.nsi
 ;   (the script is UTF-8 with BOM; -INPUTCHARSET UTF8 keeps it right even if an
 ;   editor drops the BOM: makensis would read the ANSI code page and garble text)
 ; Optional defines: BINDIR (folder with both .exe), OUTFILE.
@@ -31,7 +31,7 @@ SetCompressor /SOLID lzma
 !include "WinMessages.nsh"
 
 !ifndef VERSION
-  !define VERSION "0.1.1"
+  !define VERSION "0.1.2"
 !endif
 !ifndef BINDIR
   !define BINDIR "..\dist\windows-x86_64"
