@@ -10,6 +10,7 @@ use VenPosTPV\Service\Catalog\CatalogSyncService;
 use VenPosTPV\Service\Catalog\Exception\CatalogSyncException;
 use VenPosTPV\Service\PrestaShop\Exception\PsApiException;
 use VenPosTPV\Service\PrestaShop\PrestaShopApiClient;
+use VenPosTPV\Service\Sync\SyncLogEntry;
 use VenPosTPV\Service\Sync\SyncLogRepository;
 
 final class CatalogSyncServiceTest extends TestCase
@@ -708,5 +709,43 @@ final class CatalogSyncServiceTest extends TestCase
         $service->syncStock(2);
 
         $this->assertSame([CatalogSyncService::STOCK_LOCK_WAIT_SECONDS, 2], $waits);
+    }
+
+    /** @param array<string, SyncLogEntry> $lastSyncs */
+    private function serviceWithLastSyncs(array $lastSyncs): CatalogSyncService
+    {
+        $log = $this->createMock(SyncLogRepository::class);
+        $log->method('getLastSyncsByDirection')->with('inbound')->willReturn($lastSyncs);
+
+        return new CatalogSyncService($this->createMock(PrestaShopApiClient::class), $this->createMock(Connection::class), $log);
+    }
+
+    private static function entry(string $type, string $syncedAt): SyncLogEntry
+    {
+        return new SyncLogEntry(1, $type, 'inbound', new \DateTimeImmutable($syncedAt), 10, new \DateTimeImmutable($syncedAt));
+    }
+
+    public function testTheStockCountsAsFreshOnlyWhenItsLastSyncIsRecentEnough(): void
+    {
+        $this->assertTrue($this->serviceWithLastSyncs(['stock' => self::entry('stock', '-30 seconds')])->stockSyncedWithin(90));
+        $this->assertFalse($this->serviceWithLastSyncs(['stock' => self::entry('stock', '-200 seconds')])->stockSyncedWithin(90));
+        // Another kind synced just now says nothing about the stock.
+        $this->assertFalse($this->serviceWithLastSyncs(['catalog' => self::entry('catalog', '-5 seconds')])->stockSyncedWithin(90));
+        $this->assertFalse($this->serviceWithLastSyncs([])->stockSyncedWithin(90));
+    }
+
+    public function testAStockSyncDatedInTheFutureIsNotFresh(): void
+    {
+        // A clock that was ahead must not stop the stock from being refreshed for hours.
+        $this->assertFalse($this->serviceWithLastSyncs(['stock' => self::entry('stock', '+1 hour')])->stockSyncedWithin(90));
+    }
+
+    public function testAnUnreadableSyncLogIsNotFresh(): void
+    {
+        $log = $this->createMock(SyncLogRepository::class);
+        $log->method('getLastSyncsByDirection')->willThrowException(new \RuntimeException('db down'));
+        $service = new CatalogSyncService($this->createMock(PrestaShopApiClient::class), $this->createMock(Connection::class), $log);
+
+        $this->assertFalse($service->stockSyncedWithin(90));
     }
 }
