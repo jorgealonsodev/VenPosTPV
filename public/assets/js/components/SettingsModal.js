@@ -449,7 +449,7 @@ const SettingsModal = {
 
         const logoError = Vue.ref('');
         const logoDragOver = Vue.ref(false);
-        const LOGO_TYPES = ['image/png', 'image/jpeg', 'image/gif', 'image/webp'];
+        const LOGO_TYPES = ['image/png', 'image/jpeg'];
         const LOGO_MAX_BYTES = 2 * 1024 * 1024;
 
         // One path for the button, drag & drop and paste, so the logo can be set even
@@ -458,7 +458,7 @@ const SettingsModal = {
             logoError.value = '';
             if (!file) return;
             if (!LOGO_TYPES.includes(file.type)) {
-                logoError.value = 'Formato no admitido: usa PNG, JPG, GIF o WebP (la impresora no imprime SVG).';
+                logoError.value = 'Formato no admitido: usa PNG o JPG (con otro formato el logo no sale en el ticket).';
                 return;
             }
             if (file.size > LOGO_MAX_BYTES) {
@@ -1373,11 +1373,11 @@ const SettingsModal = {
                                                 style="border:2px dashed var(--border); border-radius:10px; padding:14px; text-align:center; color:var(--text2); font-size:13px; outline:none;">
                                                 <label style="display:inline-block; padding:6px 14px; border-radius:8px; background:var(--primary); color:#fff; cursor:pointer; font-size:13px; font-weight:600;">
                                                     Elegir imagen
-                                                    <input type="file" accept="image/png,image/jpeg,image/gif,image/webp" @change="handleLogoUpload" style="display:none;">
+                                                    <input type="file" accept="image/png,image/jpeg" @change="handleLogoUpload" style="display:none;">
                                                 </label>
                                                 <div style="margin-top:8px;">o arrastra la imagen aquí, o haz clic en este recuadro y pégala con Ctrl+V</div>
                                             </div>
-                                            <div style="font-size:12px; color:var(--text3); margin-top:4px;">PNG, JPG, GIF o WebP, hasta 2 MB. Pulsa «Guardar» para conservarlo.</div>
+                                            <div style="font-size:12px; color:var(--text3); margin-top:4px;">PNG o JPG, hasta 2 MB. Pulsa «Guardar» para conservarlo.</div>
                                             <div v-if="logoError" style="font-size:12px; color:var(--red); margin-top:4px;">{{ logoError }}</div>
                                             <button v-if="terminal.ticket_logo" @click="removeLogo"
                                                 style="margin-top:8px; padding:4px 12px; border-radius:6px; border:1px solid var(--red); background:transparent; color:var(--red); cursor:pointer; font-family:inherit; font-size:12px;">
