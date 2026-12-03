@@ -20,8 +20,15 @@ function respond(status, body) {
 function load(answer, session = null) {
     const calls = [];
     const location = {};
+    const watchers = [];
+    // A minimal Vue.watch: flush() re-reads every source and calls back on a change.
+    const watch = (source, callback, options = {}) => {
+        let current = source();
+        watchers.push(() => { const next = source(); if (next !== current) { const old = current; current = next; callback(next, old); } });
+        if (options.immediate) callback(current, undefined);
+    };
     const context = {
-        Vue: { reactive: (v) => v, computed: (fn) => ({ get value() { return fn(); } }) },
+        Vue: { reactive: (v) => v, computed: (fn) => ({ get value() { return fn(); } }), watch },
         window: { TPV_BASE: '/tpv', addEventListener() {}, location },
         navigator: { onLine: true },
         fetch: async (url, opts) => { calls.push([opts.method, url, opts.body]); return answer(url, opts); },
@@ -34,7 +41,8 @@ function load(answer, session = null) {
         context,
         { filename: 'maintenance-notice.js' },
     );
-    return { api: context.__api, maintenance: context.__maintenance, notice: context.__notice, calls, location };
+    const flush = () => watchers.forEach((check) => check());
+    return { api: context.__api, maintenance: context.__maintenance, notice: context.__notice, calls, location, flush };
 }
 
 test('a call answered 503 maintenance sends the till to the maintenance page and keeps its error', async () => {
@@ -96,6 +104,30 @@ test('the banner asks the state only for a signed-in administrator', async () =>
         other.notice.setup();
         assert.deepEqual(other.calls, [], JSON.stringify(session));
     }
+});
+
+test('the banner asks the state when an administrator signs in after it was mounted', async () => {
+    const session = { user: null, role: 'cashier' };
+    const app = load(() => respond(200, { data: { enabled: true, since: '2026-12-03T10:00:00+01:00' } }), session);
+    const state = app.notice.setup();
+    assert.deepEqual(app.calls, []);
+
+    session.user = { id: 1 };
+    session.role = 'admin';
+    app.flush();
+    await new Promise((resolve) => setImmediate(resolve));
+
+    assert.deepEqual(app.calls.map(([m, u]) => [m, u]), [['GET', '/tpv/api/settings/maintenance']]);
+    assert.equal(state.enabled.value, true);
+
+    // A cashier signing in after the administrator signed out asks nothing.
+    session.user = null;
+    app.flush();
+    session.user = { id: 3 };
+    session.role = 'cashier';
+    app.flush();
+    await new Promise((resolve) => setImmediate(resolve));
+    assert.equal(app.calls.length, 1);
 });
 
 test('the banner says what is going on', () => {

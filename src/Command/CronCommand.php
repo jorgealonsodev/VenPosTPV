@@ -27,8 +27,10 @@ use VenPosTPV\Service\Maintenance\MaintenanceMode;
  * 5 minutes (CronRunner): meanwhile it writes nothing to STDERR, keeps exit code 0
  * and, in verbose mode, prints a "Tolerated" line on stdout.
  *
- * While maintenance mode is on (tpv:maintenance) it runs nothing: one line on
- * stdout, nothing on STDERR, exit code 0, and the database is not touched.
+ * While maintenance mode is on (tpv:maintenance) it runs only the jobs that stay in
+ * the TPV (CronRunner::RUNS_DURING_MAINTENANCE: the fiscal journal and the backup)
+ * and skips the ones that talk to the shop: one line on stdout says so, and
+ * maintenance itself writes nothing on STDERR (a local job that fails is still reported).
  */
 #[AsCommand(name: 'tpv:cron', description: 'Run the scheduled jobs that are due (schedule it every minute)')]
 final class CronCommand extends Command
@@ -46,13 +48,16 @@ final class CronCommand extends Command
             @set_time_limit(0);
         }
 
-        if ($this->maintenance?->isOn()) {
-            $output->writeln('Maintenance mode is on: cron skipped.');
-
-            return Command::SUCCESS;
+        $maintenance = (bool) $this->maintenance?->isOn();
+        if ($maintenance) {
+            $shopJobs = array_values(array_filter(
+                array_map(static fn (CronJob $job): string => $job->id, CronRunner::jobs()),
+                static fn (string $id): bool => !\in_array($id, CronRunner::RUNS_DURING_MAINTENANCE, true),
+            ));
+            $output->writeln('Maintenance mode is on: the shop jobs (' . implode(', ', $shopJobs) . ') are skipped.');
         }
 
-        $report = $this->runner->run(fn (CronJob $job): CronJobOutcome => $this->launch($job, $output));
+        $report = $this->runner->run(fn (CronJob $job): CronJobOutcome => $this->launch($job, $output), maintenance: $maintenance);
 
         if ($output->isVerbose()) {
             $waiting = $report->skipped() !== [] ? $this->heldBackByTheFiscalJournal() : [];

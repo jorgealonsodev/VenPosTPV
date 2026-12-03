@@ -218,21 +218,29 @@ final class CronCommandTest extends TestCase
         return $mode;
     }
 
-    public function testWhileMaintenanceIsOnNothingRunsAndNothingIsWrittenToTheErrorOutput(): void
+    public function testWhileMaintenanceIsOnOnlyTheLocalJobsRunAndNothingIsWrittenToTheErrorOutput(): void
     {
-        $runner = $this->createMock(CronRunner::class);
-        $runner->expects($this->never())->method('run');
-        $runner->expects($this->never())->method('status');
-        $application = new Application();
-        $application->add(new CronCommand($runner, $this->maintenance(true)));
-        $tester = new CommandTester($application->find('tpv:cron'));
+        $tester = $this->tester([], [], null, [], $this->maintenance(true));
 
         $tester->execute([], ['capture_stderr_separately' => true, 'verbosity' => OutputInterface::VERBOSITY_VERBOSE]);
 
         self::assertSame(Command::SUCCESS, $tester->getStatusCode());
-        self::assertSame("Maintenance mode is on: cron skipped.\n", $tester->getDisplay());
+        self::assertSame(['tpv:fiscal:journal', 'tpv:backup:database'], $this->calls, 'the fiscal journal and the backup only touch the TPV');
+        $display = $tester->getDisplay();
+        self::assertStringStartsWith("Maintenance mode is on: the shop jobs (outbox, stock, catalog, customers) are skipped.\n", $display);
+        self::assertSame(1, substr_count($display, 'Maintenance'));
+        self::assertStringNotContainsString('Skipped', $display);
         self::assertSame('', $tester->getErrorOutput());
-        self::assertSame([], $this->calls);
+    }
+
+    public function testAFailingLocalJobDuringMaintenanceIsStillReported(): void
+    {
+        $tester = $this->tester(['tpv:backup:database' => 1], [], null, [], $this->maintenance(true));
+
+        $tester->execute([], ['capture_stderr_separately' => true]);
+
+        self::assertSame(Command::FAILURE, $tester->getStatusCode());
+        self::assertSame("tpv:cron: backup (tpv:backup:database) failed: tpv:backup:database failed: shop unreachable\n", str_replace(\PHP_EOL, "\n", $tester->getErrorOutput()));
     }
 
     public function testWithMaintenanceOffTheJobsRunAsBefore(): void

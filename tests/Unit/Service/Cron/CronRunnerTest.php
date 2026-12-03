@@ -635,4 +635,20 @@ final class CronRunnerTest extends TestCase
         }
         self::fail("job {$id} is not in the status");
     }
+    public function testDuringMaintenanceOnlyTheJobsThatStayInTheTpvRunAndTheShopJobsWaitForTheEnd(): void
+    {
+        $launched = [];
+        $report = $this->runner()->run(static function (CronJob $job) use (&$launched): CronJobOutcome {
+            $launched[] = $job->id;
+
+            return new CronJobOutcome(0, 'ok');
+        }, self::at('2026-12-03 05:00'), maintenance: true);
+
+        self::assertSame(['journal', 'backup'], $launched);
+        self::assertSame(['journal', 'backup'], CronRunner::RUNS_DURING_MAINTENANCE);
+        self::assertSame([], $report->skipped(), 'the shop jobs are not "skipped": they are simply not due until maintenance ends');
+
+        // When maintenance ends, the nightly shop jobs missed tonight run at the next minute.
+        self::assertSame(['journal', 'outbox', 'stock', 'catalog', 'customers'], $this->launchedAt('2026-12-03 05:01'));
+    }
 }

@@ -88,9 +88,9 @@ Para cambios en los que no debe venderse ni imprimirse nada (por ejemplo, pasar 
 Mientras está activo:
 
 - **Solo entran los administradores**: el usuario administrador de `.env`, o un empleado con rol de administrador (por PIN o desde PrestaShop). Pueden probar ventas y volver a emparejar con la tienda, y ven arriba el aviso «Modo mantenimiento activo: solo pueden entrar administradores».
-- **Los cajeros** no pueden iniciar sesión; los que tenían la sesión abierta ven la página «El TPV está en mantenimiento» (un administrador puede entrar desde su botón **Entrar como administrador**).
+- **Los cajeros** no pueden iniciar sesión; los que tenían la sesión abierta ven la página «El TPV está en mantenimiento» (un administrador puede entrar desde su botón **Entrar como administrador**). La página se vuelve a cargar cada minuto, así que al desactivarlo la caja aparece sola.
 - **Los agentes de impresión** reciben 503 y vuelven a funcionar solos al desactivarlo; la API responde `503` con `{"code":"maintenance"}` y la cabecera `Retry-After: 300`.
-- **La tarea `tpv:cron`** no ejecuta nada: escribe solo «Maintenance mode is on: cron skipped.», sin errores, así que el panel no envía correos. En **Ajustes → Acerca de → Estado de la instalación** la tarea programada aparece «En mantenimiento».
+- **La tarea `tpv:cron`** sigue haciendo lo que no sale del TPV: el **diario fiscal** (cada minuto, para que las ventas de prueba de los administradores no lo dejen atrás) y la **copia de seguridad** nocturna. Deja para cuando termine el mantenimiento todo lo que habla con la tienda (subida de ventas, stock, catálogo y clientes): escribe «Maintenance mode is on: the shop jobs (outbox, stock, catalog, customers) are skipped.» y, por el mantenimiento en sí, ningún error, así que el panel no envía correos (si falla el diario o la copia, sí avisa como siempre). Las tareas nocturnas de la tienda que no se hayan hecho se ejecutan en el primer minuto después de desactivarlo. En **Ajustes → Acerca de → Estado de la instalación** la tarea programada aparece «En mantenimiento».
 - `/api/health` sigue respondiendo e incluye `"maintenance": true`.
 
 Al terminar, desactívalo: la venta, las impresiones y la tarea de cada minuto siguen donde estaban.

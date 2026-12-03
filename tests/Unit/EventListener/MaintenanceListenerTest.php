@@ -169,6 +169,16 @@ final class MaintenanceListenerTest extends TestCase
         self::assertSame([], $this->ran);
     }
 
+    public function testTheMaintenancePageRetriesByItselfSoTheTillComesBackWhenMaintenanceEnds(): void
+    {
+        $html = (string) $this->handle(true, 'GET', '/app/pos', 'VenPosTPV\Controller\App\PosController::index', ['user_id' => 7, 'role' => 'cashier'])->getContent();
+
+        // No URL: the browser reloads the address it asked for (the till), which the server
+        // answers with the till again once maintenance is off. A meta tag needs no script (CSP).
+        self::assertMatchesRegularExpression('#<meta http-equiv="refresh" content="60">#', $html);
+        self::assertStringContainsString('lo vuelve a comprobar cada minuto', $html);
+    }
+
     public function testAnonymousPagesGetTheMaintenancePage(): void
     {
         $download = $this->handle(true, 'GET', '/d/abc.def', 'VenPosTPV\Controller\App\DocumentDownloadController::download');

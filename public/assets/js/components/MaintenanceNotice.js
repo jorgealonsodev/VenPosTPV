@@ -3,7 +3,7 @@
  * (tpv:maintenance, Ajustes → Acerca de). Only administrators get through then; anyone
  * else gets 503 `maintenance` and ApiClient sends them to the maintenance page.
  * ApiClient sets the state from every answer of /api/settings/maintenance (the read
- * this banner asks for on load, and Ajustes' switch).
+ * this banner asks for when an administrator is signed in, and Ajustes' switch).
  */
 const useMaintenance = (function () {
     const state = (typeof Vue !== 'undefined' && Vue.reactive) ? Vue.reactive({ enabled: false, since: null }) : { enabled: false, since: null };
@@ -26,9 +26,15 @@ const MaintenanceNotice = {
             return value && !isNaN(value.getTime()) ? value.toLocaleString('es-ES', { dateStyle: 'short', timeStyle: 'short' }) : '';
         });
 
+        // Asked when an administrator is signed in: at mount, and again whenever one
+        // signs in later (the in-app login screen keeps this component mounted).
         const session = typeof useSession !== 'undefined' && useSession ? useSession.session : null;
-        if (session && session.user && session.role === 'admin' && typeof ApiClient !== 'undefined' && ApiClient.maintenanceStatus) {
-            ApiClient.maintenanceStatus().catch(() => {});
+        if (session) {
+            Vue.watch(() => !!(session.user && session.role === 'admin'), (isAdmin) => {
+                if (isAdmin && typeof ApiClient !== 'undefined' && ApiClient.maintenanceStatus) {
+                    ApiClient.maintenanceStatus().catch(() => {});
+                }
+            }, { immediate: true });
         }
 
         return { enabled, since };

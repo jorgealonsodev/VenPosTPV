@@ -4,6 +4,8 @@
     <meta charset="UTF-8">
     <meta name="robots" content="noindex, nofollow, noarchive">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    {# Retry every minute: the same address (the till) comes back by itself once maintenance is off. #}
+    <meta http-equiv="refresh" content="60">
     <title>En mantenimiento — VenPosTPV</title>
     <link rel="icon" href="{{ base_path }}/favicon.svg?v=3" type="image/svg+xml">
     <link rel="icon" href="{{ base_path }}/favicon.ico?v=3" sizes="48x48">
@@ -22,7 +24,7 @@
     <main class="maintenance">
         <div class="maintenance-card" role="status">
             <h1>{{ message }}</h1>
-            <p>Mientras dure el mantenimiento solo pueden entrar los administradores. Las cajas y los agentes de impresión vuelven a funcionar solos cuando termine.</p>
+            <p>Mientras dure el mantenimiento solo pueden entrar los administradores. Esta pantalla lo vuelve a comprobar cada minuto y la caja aparece sola cuando termine; los agentes de impresión también vuelven a funcionar solos.</p>
             <a href="{{ base_path }}/app/login" data-maintenance-admin-login>Entrar como administrador</a>
         </div>
     </main>
