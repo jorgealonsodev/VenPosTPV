@@ -177,6 +177,23 @@ final class MaintenanceListenerTest extends TestCase
         self::assertStringContainsString('El TPV está en mantenimiento', (string) $download->getContent());
     }
 
+    public function testOnlyTheExactAdminRolePasses(): void
+    {
+        foreach (['ADMIN', 'Admin', 'admin ', ''] as $role) {
+            $response = $this->handle(true, 'GET', '/api/products', 'VenPosTPV\Controller\Api\ProductController::list', ['user_id' => 1, 'role' => $role]);
+            $this->assertSame(503, $response->getStatusCode(), sprintf('role "%s"', $role));
+        }
+    }
+
+    public function testEveryAllowedControllerStillExists(): void
+    {
+        // A renamed controller would silently close the way in for administrators.
+        foreach (MaintenanceListener::ALLOWED as $controller) {
+            [$class, $method] = explode('::', $controller);
+            $this->assertTrue(method_exists($class, $method), $controller);
+        }
+    }
+
     public function testLoggingInAndTheHealthCheckStayOpen(): void
     {
         $open = [
