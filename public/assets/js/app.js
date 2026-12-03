@@ -43,6 +43,7 @@ const app = createApp({
     },
     template: `
         <div class="app-root">
+            <maintenance-notice />
             <fiscal-journal-block-notice />
             <login-screen v-if="session.screen === 'login'" :store-name="session.storeName" @login="onLogin" />
             <device-link-screen v-else-if="session.screen === 'deviceLink'" />
@@ -81,6 +82,7 @@ app.component('order-detail-view', OrderDetailView);
 app.component('invoice-modal', InvoiceModal);
 app.component('print-status-notice', PrintStatusNotice);
 app.component('fiscal-journal-block-notice', FiscalJournalBlockNotice);
+app.component('maintenance-notice', MaintenanceNotice);
 app.component('print-agent-panel', PrintAgentPanel);
 app.component('print-history-panel', PrintHistoryPanel);
 app.component('label-print-modal', LabelPrintModal);

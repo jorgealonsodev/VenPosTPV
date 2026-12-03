@@ -51,6 +51,23 @@ const ApiClient = (function () {
     }
     window.addEventListener('offline', () => { isOnline = false; });
 
+    /**
+     * Maintenance mode (MaintenanceListener): only administrators get through. Anyone
+     * else answered 503 `maintenance` goes to the till page, where the server shows the
+     * maintenance page. The answers of /api/settings/maintenance set the admin banner
+     * (MaintenanceNotice).
+     */
+    function trackMaintenance(path, status, body) {
+        if (status === 503 && body && body.code === 'maintenance') {
+            window.location.href = BASE_URL + '/app/pos';
+            return;
+        }
+        if (path === '/api/settings/maintenance' && status >= 200 && status < 300 && body && body.data
+            && typeof useMaintenance !== 'undefined') {
+            useMaintenance.set(body.data);
+        }
+    }
+
     async function request(path, options = {}) {
         const url = BASE_URL + path;
         const opts = {
@@ -103,10 +120,12 @@ const ApiClient = (function () {
             error.status = response.status;
             try { error.body = JSON.parse(text); } catch (e) { error.body = null; }
             trackJournalBlock(path, options.method, response.status, error.body);
+            trackMaintenance(path, response.status, error.body);
             return Promise.reject(error);
         }
         const json = await response.json();
         trackJournalBlock(path, options.method, response.status, json);
+        trackMaintenance(path, response.status, json);
         return json;
     }
 
@@ -126,6 +145,10 @@ const ApiClient = (function () {
         get: (path) => request(path, { method: 'GET' }),
         /** fiscal-journal: the journal status (admins) or only the guard state (any logged-in user); sets «Caja bloqueada». */
         fiscalJournalStatus: () => request('/api/fiscal/journal', { method: 'GET' }),
+        /** Maintenance mode {enabled, since}; sets the admin banner (MaintenanceNotice). */
+        maintenanceStatus: () => request('/api/settings/maintenance', { method: 'GET' }),
+        /** Ajustes → Acerca de → «Modo mantenimiento» (admins); never queued offline. */
+        setMaintenance: (enabled) => request('/api/settings/maintenance', { method: 'PUT', body: JSON.stringify({ enabled }), queueOnNetworkFailure: false }),
         post: (path, body) => request(path, { method: 'POST', body: JSON.stringify(body) }),
         put: (path, body) => request(path, { method: 'PUT', body: JSON.stringify(body) }),
         del: (path) => request(path, { method: 'DELETE' }),

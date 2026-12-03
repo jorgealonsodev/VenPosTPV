@@ -14,6 +14,7 @@ use Symfony\Component\Console\Output\OutputInterface;
 use VenPosTPV\Service\Cron\CronJob;
 use VenPosTPV\Service\Cron\CronJobOutcome;
 use VenPosTPV\Service\Cron\CronRunner;
+use VenPosTPV\Service\Maintenance\MaintenanceMode;
 
 /**
  * The single scheduled task: the hosting panel runs it every minute and it
@@ -25,12 +26,17 @@ use VenPosTPV\Service\Cron\CronRunner;
  * database or the shop briefly unreachable) is not reported until it has lasted
  * 5 minutes (CronRunner): meanwhile it writes nothing to STDERR, keeps exit code 0
  * and, in verbose mode, prints a "Tolerated" line on stdout.
+ *
+ * While maintenance mode is on (tpv:maintenance) it runs nothing: one line on
+ * stdout, nothing on STDERR, exit code 0, and the database is not touched.
  */
 #[AsCommand(name: 'tpv:cron', description: 'Run the scheduled jobs that are due (schedule it every minute)')]
 final class CronCommand extends Command
 {
-    public function __construct(private readonly CronRunner $runner)
-    {
+    public function __construct(
+        private readonly CronRunner $runner,
+        private readonly ?MaintenanceMode $maintenance = null,
+    ) {
         parent::__construct();
     }
 
@@ -38,6 +44,12 @@ final class CronCommand extends Command
     {
         if (\function_exists('set_time_limit')) {
             @set_time_limit(0);
+        }
+
+        if ($this->maintenance?->isOn()) {
+            $output->writeln('Maintenance mode is on: cron skipped.');
+
+            return Command::SUCCESS;
         }
 
         $report = $this->runner->run(fn (CronJob $job): CronJobOutcome => $this->launch($job, $output));

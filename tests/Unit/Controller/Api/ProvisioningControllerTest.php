@@ -10,6 +10,7 @@ use Symfony\Component\HttpFoundation\Session\Session;
 use Symfony\Component\HttpFoundation\Session\Storage\MockArraySessionStorage;
 use VenPosTPV\Controller\Api\ProvisioningController;
 use VenPosTPV\Service\Cron\CronRunner;
+use VenPosTPV\Service\Maintenance\MaintenanceMode;
 use VenPosTPV\Service\Provisioning\ProvisioningReport;
 use VenPosTPV\Service\Provisioning\ProvisioningRunner;
 use VenPosTPV\Service\Provisioning\StepStatus;
@@ -86,5 +87,40 @@ final class ProvisioningControllerTest extends TestCase
         $this->assertTrue($data['complete'], 'the existing fields stay');
         $this->assertCount(1, $data['steps']);
         $this->assertSame($cronStatus, $data['cron']);
+    }
+
+    private ?string $maintenanceDir = null;
+
+    private function maintenance(bool $on): MaintenanceMode
+    {
+        $this->maintenanceDir ??= sys_get_temp_dir() . '/venpos-maintenance-prov-' . bin2hex(random_bytes(6));
+        if (!is_dir($this->maintenanceDir)) {
+            mkdir($this->maintenanceDir, 0700);
+        }
+        $mode = new MaintenanceMode($this->maintenanceDir . '/maintenance.json', static fn (): \DateTimeImmutable => new \DateTimeImmutable('2026-12-03T10:00:00+01:00'));
+        $on ? $mode->enable('Admin') : $mode->disable();
+
+        return $mode;
+    }
+
+    protected function tearDown(): void
+    {
+        if ($this->maintenanceDir !== null) {
+            @unlink($this->maintenanceDir . '/maintenance.json');
+            @rmdir($this->maintenanceDir);
+        }
+    }
+
+    public function testTheMaintenanceModeComesWithTheStatus(): void
+    {
+        $runner = $this->createMock(ProvisioningRunner::class);
+        $runner->method('status')->willReturn(new ProvisioningReport([]));
+
+        $on = json_decode((string) (new ProvisioningController($runner, null, $this->maintenance(true)))->status($this->request('admin'))->getContent(), true)['data'];
+        $this->assertSame(['enabled' => true, 'since' => '2026-12-03T10:00:00+01:00'], $on['maintenance']);
+
+        $off = json_decode((string) (new ProvisioningController($runner, null, $this->maintenance(false)))->status($this->request('admin'))->getContent(), true)['data'];
+        $this->assertSame(['enabled' => false, 'since' => null], $off['maintenance']);
+        $this->assertSame(['complete', 'steps', 'maintenance'], array_keys($off), 'the existing fields stay');
     }
 }

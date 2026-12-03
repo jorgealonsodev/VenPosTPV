@@ -78,6 +78,23 @@ Sin emparejar, el enlace **Introducir las claves a mano** del instalador pide la
 
 Las nuevas funcionalidades que necesitan preparar algo añaden su paso a esta misma lista (ver `docs/provisioning.md`), así que una actualización nunca requiere órdenes manuales aparte.
 
+## Modo mantenimiento
+
+Para cambios en los que no debe venderse ni imprimirse nada (por ejemplo, pasar el TPV de la tienda de pruebas a la tienda real y volver a emparejarlo), pon antes el TPV en mantenimiento:
+
+- **Desde el TPV**: **Ajustes → Acerca de → Modo mantenimiento → Activar** (solo administradores; pide confirmación). Se desactiva en el mismo sitio.
+- **Por consola**: `php bin/console tpv:maintenance on --env=prod`, `php bin/console tpv:maintenance off --env=prod` y `php bin/console tpv:maintenance status --env=prod` (dice si está activo y desde cuándo). Funciona aunque la base de datos no responda: el interruptor es el archivo `var/maintenance.json` (si existe, está activo).
+
+Mientras está activo:
+
+- **Solo entran los administradores**: el usuario administrador de `.env`, o un empleado con rol de administrador (por PIN o desde PrestaShop). Pueden probar ventas y volver a emparejar con la tienda, y ven arriba el aviso «Modo mantenimiento activo: solo pueden entrar administradores».
+- **Los cajeros** no pueden iniciar sesión; los que tenían la sesión abierta ven la página «El TPV está en mantenimiento» (un administrador puede entrar desde su botón **Entrar como administrador**).
+- **Los agentes de impresión** reciben 503 y vuelven a funcionar solos al desactivarlo; la API responde `503` con `{"code":"maintenance"}` y la cabecera `Retry-After: 300`.
+- **La tarea `tpv:cron`** no ejecuta nada: escribe solo «Maintenance mode is on: cron skipped.», sin errores, así que el panel no envía correos. En **Ajustes → Acerca de → Estado de la instalación** la tarea programada aparece «En mantenimiento».
+- `/api/health` sigue respondiendo e incluye `"maintenance": true`.
+
+Al terminar, desactívalo: la venta, las impresiones y la tarea de cada minuto siguen donde estaban.
+
 ## Reinstalar
 
 Borra `.env` y `var/install.lock`, vuelve a subir `public/install.php` y abre de nuevo el instalador. Si la base de datos ya es del TPV, solo aplica las migraciones que falten.

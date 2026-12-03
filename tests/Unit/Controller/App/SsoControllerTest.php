@@ -12,6 +12,7 @@ use Symfony\Component\HttpFoundation\Session\Session;
 use Symfony\Component\HttpFoundation\Session\Storage\MockArraySessionStorage;
 use VenPosTPV\Controller\App\SsoController;
 use VenPosTPV\Service\Db\ConnectionManagerInterface;
+use VenPosTPV\Service\Maintenance\MaintenanceMode;
 use VenPosTPV\Service\Sso\Exception\ExpiredTokenException;
 use VenPosTPV\Service\Sso\Exception\InvalidTokenException;
 use VenPosTPV\Service\Sso\Exception\ReplayedNonceException;
@@ -245,6 +246,78 @@ class SsoControllerTest extends TestCase
         $this->assertArrayNotHasKey('role', $_SESSION ?? []);
     }
 
+    private ?string $maintenanceDir = null;
+
+    private function maintenance(bool $on): MaintenanceMode
+    {
+        $this->maintenanceDir ??= sys_get_temp_dir() . '/venpos-maintenance-sso-' . bin2hex(random_bytes(6));
+        if (!is_dir($this->maintenanceDir)) {
+            mkdir($this->maintenanceDir, 0700);
+        }
+        $mode = new MaintenanceMode($this->maintenanceDir . '/maintenance.json');
+        $on ? $mode->enable('Admin') : $mode->disable();
+
+        return $mode;
+    }
+
+    /** @return array{Response, Session} */
+    /** @param array<string, mixed> $previous what the browser's session already holds */
+    private function ssoLogin(string $role, MaintenanceMode $maintenance, bool $expectLogin, array $previous = []): array
+    {
+        $verifier = $this->createMock(SsoTokenVerifier::class);
+        $verifier->method('verify')->willReturn(['employee_id' => 42, 'shop_id' => 3, 'timestamp' => time(), 'nonce' => 'n']);
+        $conn = $this->createMock(Connection::class);
+        $conn->method('fetchAssociative')->willReturn(['id' => 7, 'name' => 'Test User', 'role' => $role]);
+        $conn->expects($expectLogin ? $this->once() : $this->never())->method('executeStatement');
+        $connManager = $this->createMock(ConnectionManagerInterface::class);
+        $connManager->method('getTpvConnection')->willReturn($conn);
+
+        $session = new Session(new MockArraySessionStorage());
+        $request = new Request(['token' => 'valid_token']);
+        foreach ($previous as $name => $value) {
+            $session->set($name, $value);
+        }
+        $request->setSession($session);
+
+        return [(new SsoController($verifier, $connManager, '/tpv', $maintenance))->index($request), $session];
+    }
+
+    public function testDuringMaintenanceACashierIsSentToTheMaintenancePageWithoutASession(): void
+    {
+        [$response, $session] = $this->ssoLogin('cashier', $this->maintenance(true), false);
+
+        $this->assertSame(Response::HTTP_FOUND, $response->getStatusCode());
+        $this->assertSame('/tpv/app/pos', $response->headers->get('Location'), 'MaintenanceListener answers the maintenance page there');
+        $this->assertFalse($session->has('user_id'));
+        $this->assertFalse($session->has('role'));
+    }
+
+    public function testDuringMaintenanceACashierBySsoDoesNotKeepAnAdministratorSessionOfTheSameBrowser(): void
+    {
+        [$response, $session] = $this->ssoLogin('cashier', $this->maintenance(true), false, ['user_id' => 1, 'role' => 'admin']);
+
+        $this->assertSame('/tpv/app/pos', $response->headers->get('Location'));
+        $this->assertFalse($session->has('user_id'));
+        $this->assertFalse($session->has('role'));
+    }
+
+    public function testDuringMaintenanceAnAdministratorLogsInBySso(): void
+    {
+        [$response, $session] = $this->ssoLogin('admin', $this->maintenance(true), true);
+
+        $this->assertSame('/tpv/app/pos', $response->headers->get('Location'));
+        $this->assertSame(7, $session->get('user_id'));
+        $this->assertSame('admin', $session->get('role'));
+    }
+
+    public function testWithMaintenanceOffACashierLogsInBySsoAsBefore(): void
+    {
+        [$response, $session] = $this->ssoLogin('cashier', $this->maintenance(false), true);
+
+        $this->assertSame('/tpv/app/pos', $response->headers->get('Location'));
+        $this->assertSame('cashier', $session->get('role'));
+    }
+
     protected function setUp(): void
     {
         unset($_SESSION['role'], $_SESSION['user_id'], $_SESSION['shop_id']);
@@ -253,5 +326,9 @@ class SsoControllerTest extends TestCase
     protected function tearDown(): void
     {
         unset($_SESSION['role'], $_SESSION['user_id'], $_SESSION['shop_id']);
+        if ($this->maintenanceDir !== null) {
+            @unlink($this->maintenanceDir . '/maintenance.json');
+            @rmdir($this->maintenanceDir);
+        }
     }
 }
