@@ -60,8 +60,12 @@ class SyncStatusController
     }
 
     #[Route('/sync/status', methods: ['GET'])]
-    public function index(): JsonResponse
+    public function index(Request $request): JsonResponse
     {
+        // Pentest 2026-12-04 #2: the sync telemetry is for the till's users only.
+        if ($request->getSession()->get('user_id') === null) {
+            return new JsonResponse(['error' => 'Unauthorized'], Response::HTTP_UNAUTHORIZED);
+        }
         $status = $this->syncStatusService->getStatus();
 
         return new JsonResponse([
