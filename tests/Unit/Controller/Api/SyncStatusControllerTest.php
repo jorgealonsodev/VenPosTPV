@@ -107,7 +107,7 @@ class SyncStatusControllerTest extends TestCase
         $catalog = $this->createMock(CatalogSyncService::class);
         $catalog->expects($this->never())->method('syncAll');
         $catalog->expects($this->never())->method('importMissingProducts');
-        $catalog->expects($this->once())->method('syncStock')->willReturn(['stock' => 7]);
+        $catalog->expects($this->once())->method('syncStockUnlessRunning')->willReturn(['stock' => 7]);
         $controller = new SyncStatusController(
             $this->createMock(SyncStatusService::class),
             $catalog,
@@ -127,7 +127,7 @@ class SyncStatusControllerTest extends TestCase
         // Other requests of the same till wait on a held session; free it first.
         $request = $this->requestWithUser(5);
         $catalog = $this->createMock(CatalogSyncService::class);
-        $catalog->expects($this->once())->method('syncStock')->willReturnCallback(function () use ($request): array {
+        $catalog->expects($this->once())->method('syncStockUnlessRunning')->willReturnCallback(function () use ($request): array {
             $this->assertFalse($request->getSession()->isStarted(), 'the session must be saved and closed before the slow work');
 
             return ['stock' => 1];
@@ -181,7 +181,9 @@ class SyncStatusControllerTest extends TestCase
         $catalog = $this->createMock(CatalogSyncService::class);
         $catalog->expects($this->never())->method('syncAll');
         $catalog->expects($this->never())->method('importMissingProducts');
-        $catalog->expects($this->once())->method('syncStock')->willReturn(['stock' => 1]);
+        // Only one timer read at a time across every till (2026-12-04 hang).
+        $catalog->expects($this->never())->method('syncStock');
+        $catalog->expects($this->once())->method('syncStockUnlessRunning')->willReturn(['stock' => 1]);
         $outbox = $this->createMock(OutboxSync::class);
         $outbox->expects($this->never())->method('makePendingDue');
         $outbox->expects($this->once())->method('run')->willReturn(['uploaded' => 1, 'retried' => 0, 'incidents' => 0, 'recovered' => 0]);
@@ -214,6 +216,25 @@ class SyncStatusControllerTest extends TestCase
         $this->assertNull($data['data']['counts']);
         $this->assertNull($data['data']['catalog_error']);
         $this->assertTrue($data['data']['stock_fresh']);
+    }
+
+    public function testATimerCallWhileAnotherReadsTheStockSkipsTheRead(): void
+    {
+        $catalog = $this->createMock(CatalogSyncService::class);
+        $catalog->method('stockSyncedWithin')->willReturn(false);
+        $catalog->expects($this->never())->method('syncStock');
+        $catalog->expects($this->once())->method('syncStockUnlessRunning')->willReturn(null);
+        $outbox = $this->createMock(OutboxSync::class);
+        $outbox->method('run')->willReturn(['uploaded' => 0, 'retried' => 0, 'incidents' => 0, 'recovered' => 0]);
+        $controller = new SyncStatusController($this->createMock(SyncStatusService::class), $catalog, $this->createMock(StockPushService::class), $outbox);
+
+        $response = $controller->syncNow($this->requestWithUser(5, null));
+
+        $this->assertSame(Response::HTTP_OK, $response->getStatusCode());
+        $data = json_decode((string) $response->getContent(), true, 512, JSON_THROW_ON_ERROR);
+        $this->assertNull($data['data']['counts']);
+        $this->assertNull($data['data']['catalog_error']);
+        $this->assertTrue($data['data']['stock_busy']);
     }
 
     public function testTheButtonAlwaysReadsTheStockEvenWhenTheCronJustDidIt(): void
@@ -356,6 +377,7 @@ class SyncStatusControllerTest extends TestCase
         }
         $api->expects($this->once())->method('getStockAvailables')->willReturn([]);
         $connection = $this->createMock(\Doctrine\DBAL\Connection::class);
+        $connection->method('fetchOne')->willReturn(1);
         $catalog = new CatalogSyncService($api, $connection, $this->createMock(\VenPosTPV\Service\Sync\SyncLogRepository::class));
         $controller = new SyncStatusController($this->createMock(SyncStatusService::class), $catalog, $this->createMock(StockPushService::class), $this->outbox());
 
