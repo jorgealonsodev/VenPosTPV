@@ -60,7 +60,7 @@ class SyncStatusIntegrationTest extends TestCase
         $this->clearSyncLog();
 
         $controller = $this->createController();
-        $response = $controller->index();
+        $response = $controller->index(self::signedIn());
 
         $this->assertSame(200, $response->getStatusCode());
         $this->assertStringContainsString('application/json', (string) $response->headers->get('Content-Type'));
@@ -108,7 +108,7 @@ class SyncStatusIntegrationTest extends TestCase
         );
 
         $controller = $this->createController();
-        $response = $controller->index();
+        $response = $controller->index(self::signedIn());
 
         $data = json_decode((string) $response->getContent(), true, 512, JSON_THROW_ON_ERROR);
 
@@ -128,12 +128,23 @@ class SyncStatusIntegrationTest extends TestCase
         $this->clearSyncLog();
 
         $controller = $this->createController(['online' => false, 'latency_ms' => null]);
-        $response = $controller->index();
+        $response = $controller->index(self::signedIn());
 
         $data = json_decode((string) $response->getContent(), true, 512, JSON_THROW_ON_ERROR);
 
         $this->assertSame('offline', $data['state']);
         $this->assertFalse($data['ps_online']);
         $this->assertNull($data['latency_ms']);
+    }
+
+    /** The status is for the till's users (pentest 2026-12-04 #2). */
+    private static function signedIn(): \Symfony\Component\HttpFoundation\Request
+    {
+        $request = new \Symfony\Component\HttpFoundation\Request();
+        $session = new \Symfony\Component\HttpFoundation\Session\Session(new \Symfony\Component\HttpFoundation\Session\Storage\MockArraySessionStorage());
+        $session->set('user_id', 1);
+        $request->setSession($session);
+
+        return $request;
     }
 }

@@ -71,7 +71,7 @@ final class OriginCheckTest extends TestCase
         (new Filesystem())->remove($this->cacheDir);
     }
 
-    private function logout(?string $origin): Response
+    private function logout(?string $origin, string $contentType = 'application/json'): Response
     {
         $cacheDir = $this->cacheDir;
         $this->kernel ??= new class ('test', false, $cacheDir) extends Kernel {
@@ -85,7 +85,7 @@ final class OriginCheckTest extends TestCase
                 return $this->dir;
             }
         };
-        $server = $origin !== null ? ['HTTP_ORIGIN' => $origin, 'CONTENT_TYPE' => 'text/plain'] : [];
+        $server = ['CONTENT_TYPE' => $contentType] + ($origin !== null ? ['HTTP_ORIGIN' => $origin] : []);
         $request = Request::create('https://tpv.example.com/api/auth/logout', 'POST', [], [], [], $server, '{}');
         $session = new Session(new MockArraySessionStorage());
         $session->set('user_id', 7);
@@ -103,6 +103,18 @@ final class OriginCheckTest extends TestCase
 
         $this->assertSame(403, $response->getStatusCode());
         $this->assertSame(['error' => 'Origin not allowed'], json_decode((string) $response->getContent(), true));
+        $this->assertSame('7', $response->headers->get('X-Test-Session-User'), 'the session is untouched');
+    }
+
+    /**
+     * A foreign form or fetch without preflight can only send text/plain: since the
+     * pentest of 2026-12-04 (#6) the API refuses that body before anything runs.
+     */
+    public function testACrossSiteTextPlainLogoutIsRefusedAndTheSessionIsUntouched(): void
+    {
+        $response = $this->logout('https://tienda.example.com', 'text/plain');
+
+        $this->assertSame(415, $response->getStatusCode());
         $this->assertSame('7', $response->headers->get('X-Test-Session-User'), 'the session is untouched');
     }
 
