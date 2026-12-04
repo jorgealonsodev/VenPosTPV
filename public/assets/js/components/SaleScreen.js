@@ -513,7 +513,7 @@ const SaleScreen = {
                     <catalog-panel
                         :catalog="catalog"
                         :list-view="listView"
-                        :is-admin="session.role === 'admin'"
+                        :can-edit="session.role === 'admin' || session.role === 'cashier'"
                         @set-search="setSearch"
                         @set-category="setCategory"
                         @load-more="loadMore"

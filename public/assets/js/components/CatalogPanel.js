@@ -1,7 +1,7 @@
 /**
  * CatalogPanel — category tabs + search bar + product grid/list.
  *
- * «Modo edición» (administrators only, props.isAdmin; the server checks the role
+ * «Modo edición» (administrators and cashiers, props.canEdit; the server checks the role
  * again): the same products, but a tap (or a size/colour in the variants window,
  * or a scan) opens ProductEditModal instead of adding to the ticket.
  */
@@ -9,7 +9,7 @@
 const SCAN_TO_CART_KEY = 'tpv.catalog.scanToCart';
 
 const CatalogPanel = {
-    props: ['catalog', 'listView', 'lastAdded', 'isAdmin'],
+    props: ['catalog', 'listView', 'lastAdded', 'canEdit'],
     emits: ['setSearch', 'setCategory', 'addProduct', 'toggleView', 'notify', 'loadMore', 'setOnlyInStock', 'setSearchInCategory'],
     components: { CombinationsModal, LabelPrintModal, ProductEditModal },
     data() {
@@ -43,9 +43,9 @@ const CatalogPanel = {
         return { stockTag, noVat };
     },
     watch: {
-        // Only an administrator edits: a session that is not one leaves the mode.
-        isAdmin(admin) {
-            if (!admin) {
+        // Only a user who can edit does: a session that cannot leaves the mode.
+        canEdit(allowed) {
+            if (!allowed) {
                 this.editMode = false;
                 this.editItem = null;
             }
@@ -120,7 +120,7 @@ const CatalogPanel = {
             this.combinationsProduct = null;
         },
         toggleEditMode() {
-            if (!this.isAdmin) {
+            if (!this.canEdit) {
                 this.editMode = false;
                 return;
             }
@@ -321,7 +321,7 @@ const CatalogPanel = {
                         <icon name="close" :size="18" />
                     </button>
                 </div>
-                <button v-if="isAdmin" @click="toggleEditMode" :aria-pressed="editMode ? 'true' : 'false'"
+                <button v-if="canEdit" @click="toggleEditMode" :aria-pressed="editMode ? 'true' : 'false'"
                     class="catalog-edit-toggle" :class="{ 'is-on': editMode }"
                     :title="editMode ? 'Modo edición activo: pulsa para volver a vender' : 'Modo edición: cambiar stock, EAN o referencia'"
                     aria-label="Modo edición">

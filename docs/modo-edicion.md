@@ -1,10 +1,10 @@
 # Modo edición del catálogo
 
-Los administradores pueden cambiar desde la pantalla de venta el stock, el precio, el IVA, el EAN y la referencia de un artículo. Todo se guarda primero en PrestaShop y después en el TPV, así que la web y la caja quedan iguales.
+Los administradores y los cajeros pueden cambiar desde la pantalla de venta el stock, el precio, el IVA, el EAN y la referencia de un artículo. Todo se guarda primero en PrestaShop y después en el TPV, así que la web y la caja quedan iguales.
 
 ## Cómo se usa
 
-1. En el catálogo, pulsa el botón **Modo edición** (solo lo ven los administradores). Sale el aviso «Modo edición · pulsa un artículo para cambiar su stock, precio, IVA, EAN o referencia. No se añade nada al ticket.»
+1. En el catálogo, pulsa el botón **Modo edición** (lo ven los administradores y los cajeros). Sale el aviso «Modo edición · pulsa un artículo para cambiar su stock, precio, IVA, EAN o referencia. No se añade nada al ticket.»
 2. Pulsa un artículo (o escanéalo con el modo de escaneo activado). Si tiene tallas o colores, elige una (también las que no tienen stock), o pulsa **Editar producto** en esa ventana para cambiar el EAN y la referencia del propio producto.
 3. Cambia lo que necesites y pulsa **Guardar**. **Cancelar** o ✕ cierran sin guardar.
 4. Vuelve a pulsar **Modo edición** para seguir vendiendo.
@@ -46,7 +46,7 @@ Para corregirlo: en **Modo edición**, abre el producto, elige **IVA 21 %** (o e
 
 ## Detalles técnicos
 
-- API del TPV, solo administradores (`403` para el resto): `GET /api/catalog/edit/{productId}/{attributeId}`, `PUT …/stock`, `PUT …/price` (`{price, vat_rate}`), `PUT …/override` (`{ean13, reference}`) y `DELETE …/override` (Restablecer). `attributeId` 0 es el producto.
+- API del TPV, administradores y cajeros (`403` para cualquier otro rol): `GET /api/catalog/edit/{productId}/{attributeId}`, `PUT …/stock`, `PUT …/price` (`{price, vat_rate}`), `PUT …/override` (`{ean13, reference}`) y `DELETE …/override` (Restablecer). `attributeId` 0 es el producto.
 - El stock va a PrestaShop con `PUT stock_availables`. El precio y los códigos van a los endpoints del módulo `POST /module/tpvconnect/price` (0.8.3) y `POST /module/tpvconnect/codes` (0.8.4), firmados con HMAC. El módulo escribe solo esas columnas (`product`, `product_shop`, `product_attribute`, `product_attribute_shop`): guardar el `Product` entero obliga a PrestaShop a validar todos sus campos, y un producto con, por ejemplo, la descripción corta demasiado larga no podría cambiar de precio.
 - Cada cambio queda en `audit_log` con el valor anterior y el nuevo: `catalog_stock_set`, `catalog_price_set`, `catalog_codes_set`, `catalog_override_save` y `catalog_override_reset`.
 - Los valores solo del TPV de antes están en `catalog_override` (migración `Version00000050CatalogOverride`).
