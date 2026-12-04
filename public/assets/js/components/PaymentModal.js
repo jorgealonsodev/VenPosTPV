@@ -34,6 +34,9 @@ const PaymentModal = {
         const giftHold = Vue.ref(false);
         const giftStatus = Vue.ref('');
         const giftBusy = Vue.ref(false);
+        // The «Ticket regalo» box ticked before charging: the gift ticket goes out
+        // after the sale ticket, as if the button had been pressed.
+        const giftWanted = Vue.ref(false);
         const emailSending = Vue.ref(false);
         const voucherCode = Vue.ref('');
         const voucherPreview = Vue.ref(null);
@@ -346,6 +349,7 @@ const PaymentModal = {
                         });
                         followsDrawer = !!response.data.drawer_job_id;
                         step.value = 'done';
+                        if (giftWanted.value) printGiftTicket();
                         // The voucher rest stays on screen until «Nueva venta».
                         if (!leftoverVoucher.value) closeWhenPrinted();
                         return;
@@ -358,6 +362,11 @@ const PaymentModal = {
                             printing.catch(() => {
                                 // ESC/POS print failure is non-blocking
                             });
+                        }
+                        // The gift ticket after the sale ticket, never before it.
+                        if (giftWanted.value) {
+                            giftHold.value = true;
+                            (printing || Promise.resolve()).catch(() => {}).then(() => printGiftTicket());
                         }
                     }
                     step.value = 'done';
@@ -604,7 +613,7 @@ const PaymentModal = {
             cashInput.value = props.total.toFixed(2).replace('.', ',');
         }
 
-        return { giftHold, giftStatus, giftBusy, printGiftTicket, voucherTenders, method, cashInput, card1, card2, step, errorMsg, errorRetry, lastOrderId, lastSaleId, methods, cashParsed, change, cardParsed, card2Parsed, dataphoneMode, printerType, voucherCode, voucherPreview, voucherBusy, voucherError, voucherTender, voucherCashInput, voucherPayable, voucherDiscount, voucherGross, voucherBalance, voucherCashParsed, voucherChange, voucherReconciliationRequired, couponOffline, chargeWithoutCoupon, completedTotal, completedChange, doneTotal, doneChange, isSubmitting, canConfirm, handleConfirm, retryCheckout, returnToSelection, appendNum, exacto, downloadTicket, emailEnabled, ticketEmail, ticketPhone, whatsappOpen, emailStatus, emailSending, sendTicketEmail, applyVoucher, invalidateVoucher, hasFreeItem, freeItemCouponMessage: FREE_ITEM_COUPON_MESSAGE, keypadKeys, quickAmounts, eur, drawerWarning, finish, onBackdrop, leftoverVoucher, leftoverPrintable, leftoverEmailEnabled, leftoverEmailOpen, leftoverEmail, leftoverWhatsappOpen, leftoverBusy, leftoverStatus, printLeftover, openLeftoverPdf, sendLeftoverEmail };
+        return { giftHold, giftStatus, giftBusy, giftWanted, printGiftTicket, voucherTenders, method, cashInput, card1, card2, step, errorMsg, errorRetry, lastOrderId, lastSaleId, methods, cashParsed, change, cardParsed, card2Parsed, dataphoneMode, printerType, voucherCode, voucherPreview, voucherBusy, voucherError, voucherTender, voucherCashInput, voucherPayable, voucherDiscount, voucherGross, voucherBalance, voucherCashParsed, voucherChange, voucherReconciliationRequired, couponOffline, chargeWithoutCoupon, completedTotal, completedChange, doneTotal, doneChange, isSubmitting, canConfirm, handleConfirm, retryCheckout, returnToSelection, appendNum, exacto, downloadTicket, emailEnabled, ticketEmail, ticketPhone, whatsappOpen, emailStatus, emailSending, sendTicketEmail, applyVoucher, invalidateVoucher, hasFreeItem, freeItemCouponMessage: FREE_ITEM_COUPON_MESSAGE, keypadKeys, quickAmounts, eur, drawerWarning, finish, onBackdrop, leftoverVoucher, leftoverPrintable, leftoverEmailEnabled, leftoverEmailOpen, leftoverEmail, leftoverWhatsappOpen, leftoverBusy, leftoverStatus, printLeftover, openLeftoverPdf, sendLeftoverEmail };
     },
     template: `
         <div class="modal-backdrop">
@@ -850,6 +859,10 @@ const PaymentModal = {
                             </div>
                         </template>
 
+                        <label v-if="printerType !== 'pdf' && printerType !== 'none'" class="pay-gift-wanted" style="display:flex; align-items:center; gap:8px; margin-bottom:10px; font-size:14px; cursor:pointer; user-select:none;">
+                            <input type="checkbox" v-model="giftWanted" :disabled="isSubmitting" style="width:20px; height:20px; accent-color:var(--green); cursor:pointer;" />
+                            Imprimir también ticket regalo
+                        </label>
                         <button @click="handleConfirm" :disabled="!canConfirm()" class="pay-confirm">
                             {{ isSubmitting ? 'Procesando…' : (method === 'voucher' ? 'Cobrar ' + eur(voucherPayable) + ' tras cupón' : (method === 'card' ? (dataphoneMode === 'independent' ? 'Registrar cobro con tarjeta' : 'Confirmar cobro con tarjeta') : (method === 'transfer' ? 'Registrar venta pendiente de transferencia' : 'Cobrar ' + eur(total)))) }}
                         </button>
