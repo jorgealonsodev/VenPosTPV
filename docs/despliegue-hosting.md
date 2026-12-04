@@ -82,6 +82,12 @@ Sin emparejar, el enlace **Introducir las claves a mano** del instalador pide la
 
 Las nuevas funcionalidades que necesitan preparar algo añaden su paso a esta misma lista (ver `docs/provisioning.md`), así que una actualización nunca requiere órdenes manuales aparte.
 
+## Seguridad del acceso
+
+El TPV solo funciona por HTTPS: una dirección `http://` se redirige a `https://` (salvo `/.well-known/`, para renovar el certificado) y todas las respuestas llevan `Strict-Transport-Security`, así que el navegador ya no vuelve a usar HTTP. El subdominio necesita un certificado válido antes de instalar. Las páginas de error del propio Apache no dicen el nombre del servidor.
+
+Sin sesión iniciada, la API responde igual a una ruta de administrador que a cualquier otra que pida sesión (`401`), y un método equivocado responde como una ruta que no existe (`404`). Con sesión, los mensajes siguen diciendo por qué se rechaza. El estado de la sincronización (`/api/sync/status`) también pide sesión.
+
 ## Modo mantenimiento
 
 Para cambios en los que no debe venderse ni imprimirse nada (por ejemplo, pasar el TPV de la tienda de pruebas a la tienda real y volver a emparejarlo), pon antes el TPV en mantenimiento:

@@ -2,6 +2,9 @@
 # The subdomain's document root can stay on this folder: every request is
 # served from public/ internally, so .env, vendor/, src/ and var/ are never
 # reachable from the web. (The installer checks the first line of this file.)
+# Apache's own error pages must not name the server (pentest 2026-12-04 #5).
+ServerSignature Off
+ErrorDocument 403 "Forbidden"
 <IfModule mod_rewrite.c>
     RewriteEngine On
     RewriteRule ^public/ - [L]

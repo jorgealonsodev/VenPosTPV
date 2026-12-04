@@ -36,7 +36,7 @@ class SyncStatusControllerTest extends TestCase
             freshness: ['catalog' => true, 'stock' => false, 'prices' => false], pendingOps: 2, queuedMessages: 1,
         ));
 
-        $response = $this->createController($syncStatusService)->index();
+        $response = $this->createController($syncStatusService)->index($this->requestWithUser(5));
 
         $this->assertSame(Response::HTTP_OK, $response->getStatusCode());
         $this->assertStringContainsString('application/json', (string) $response->headers->get('Content-Type'));
@@ -58,7 +58,7 @@ class SyncStatusControllerTest extends TestCase
             freshness: ['catalog' => false, 'stock' => false, 'prices' => false], pendingOps: 0, queuedMessages: 0,
         ));
 
-        $response = $this->createController($syncStatusService)->index();
+        $response = $this->createController($syncStatusService)->index($this->requestWithUser(5));
 
         $data = json_decode((string) $response->getContent(), true, 512, JSON_THROW_ON_ERROR);
         $this->assertSame('offline', $data['state']);
@@ -79,6 +79,18 @@ class SyncStatusControllerTest extends TestCase
         $request->setSession($session);
 
         return $request;
+    }
+
+    /** Pentest 2026-12-04 #2: the sync telemetry is not for anonymous callers. */
+    public function testTheStatusRefusesRequestsWithoutSession(): void
+    {
+        $syncStatusService = $this->createMock(SyncStatusService::class);
+        $syncStatusService->expects($this->never())->method('getStatus');
+
+        $response = $this->createController($syncStatusService)->index($this->requestWithUser(null));
+
+        $this->assertSame(Response::HTTP_UNAUTHORIZED, $response->getStatusCode());
+        $this->assertSame(['error' => 'Unauthorized'], json_decode((string) $response->getContent(), true));
     }
 
     public function testSyncNowRejectsRequestsWithoutSession(): void

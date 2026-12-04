@@ -1,8 +1,20 @@
 # public/.htaccess for a hosting panel (PHP-FPM served by Apache, often behind nginx).
 # The local XAMPP copy pins a PHP 8.5 CGI wrapper; the hosting panel picks PHP per domain.
 
+# Apache's own error pages (e.g. a request the hosting's filter refuses) must not
+# name the server (pentest 2026-12-04 #5).
+ServerSignature Off
+ErrorDocument 403 "Forbidden"
+
 <IfModule mod_rewrite.c>
     RewriteEngine On
+
+    # HTTPS only (pentest 2026-12-04 #1). Behind a proxy that already terminated TLS,
+    # the proxy says so in X-Forwarded-Proto. Certificate renewals stay on HTTP.
+    RewriteCond %{HTTPS} !=on
+    RewriteCond %{HTTP:X-Forwarded-Proto} !https [NC]
+    RewriteCond %{REQUEST_URI} !^/\.well-known/
+    RewriteRule ^ https://%{HTTP_HOST}%{REQUEST_URI} [R=301,L]
 
     # The TPV is private: known search and AI crawlers get 403 (robots.txt stays
     # readable so polite crawlers see "Disallow: /"). WhatsApp's link preview passes.
@@ -28,4 +40,6 @@
 # Never indexed, also for static files (the app sets the same header on its pages).
 <IfModule mod_headers.c>
     Header always set X-Robots-Tag "noindex, nofollow, noarchive"
+    # Browsers come back only over HTTPS (pentest 2026-12-04 #4).
+    Header always set Strict-Transport-Security "max-age=31536000; includeSubDomains"
 </IfModule>
