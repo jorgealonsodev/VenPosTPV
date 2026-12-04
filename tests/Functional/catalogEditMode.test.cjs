@@ -25,8 +25,8 @@ function sandbox(api) {
     return context;
 }
 
-/** The catalog panel with a fake API; isAdmin is the prop the sale screen passes. */
-function mountPanel({ isAdmin = true, products = [SHIRT, SWIMSUIT] } = {}) {
+/** The catalog panel with a fake API; canEdit is the prop the sale screen passes. */
+function mountPanel({ canEdit = true, products = [SHIRT, SWIMSUIT] } = {}) {
     const requests = [];
     const api = {
         get(url) {
@@ -45,7 +45,7 @@ function mountPanel({ isAdmin = true, products = [SHIRT, SWIMSUIT] } = {}) {
     const emitted = [];
     const view = {
         ...panel.data(),
-        isAdmin,
+        canEdit,
         catalog: { search: '', products: products.map((p) => ({ ...p })) },
         $emit: (...args) => emitted.push(args),
         $refs: { searchInput: { focus: () => {} } },
@@ -54,17 +54,17 @@ function mountPanel({ isAdmin = true, products = [SHIRT, SWIMSUIT] } = {}) {
     return { panel, vm: view, emitted, requests };
 }
 
-test('the edit mode button is only for administrators and the mode starts off', () => {
+test('the edit mode button is only for users who can edit and the mode starts off', () => {
     const button = panelSource.match(/<button[^>]*@click="toggleEditMode"[\s\S]*?<\/button>/);
     assert.ok(button, 'there is a «Modo edición» button');
-    assert.match(button[0], /v-if="isAdmin"/);
+    assert.match(button[0], /v-if="canEdit"/);
     assert.match(button[0], /:aria-pressed/);
     assert.match(button[0], /Modo edición/);
 
-    const cashier = mountPanel({ isAdmin: false });
-    assert.equal(cashier.vm.editMode, false);
-    cashier.vm.toggleEditMode();
-    assert.equal(cashier.vm.editMode, false, 'a cashier cannot turn it on');
+    const other = mountPanel({ canEdit: false });
+    assert.equal(other.vm.editMode, false);
+    other.vm.toggleEditMode();
+    assert.equal(other.vm.editMode, false, 'a user who cannot edit cannot turn it on');
 
     const admin = mountPanel();
     admin.vm.toggleEditMode();
@@ -151,12 +151,12 @@ test('after a new price is saved the grid shows it', async () => {
     assert.equal(shown.ean13, SHIRT.ean13);
 });
 
-test('losing the administrator session leaves edit mode', () => {
+test('losing the right to edit leaves edit mode', () => {
     const view = mountPanel();
     view.vm.toggleEditMode();
     view.vm.editItem = { productId: 1, attributeId: 0, title: 'x' };
 
-    view.panel.watch.isAdmin.call(view.vm, false);
+    view.panel.watch.canEdit.call(view.vm, false);
 
     assert.equal(view.vm.editMode, false);
     assert.equal(view.vm.editItem, null);
@@ -171,10 +171,10 @@ test('edit mode is visible on the panel and the variants window lets out-of-stoc
     assert.match(combosSource, /v-if="editMode"[^>]*@click="\$emit\('editProduct'\)"/);
 });
 
-test('the sale screen tells the panel whether the user is an administrator', () => {
+test('the sale screen lets administrators and cashiers edit', () => {
     const panelTag = saleSource.match(/<catalog-panel[\s\S]*?\/>/);
     assert.ok(panelTag);
-    assert.match(panelTag[0], /:is-admin="session\.role === 'admin'"/);
+    assert.match(panelTag[0], /:can-edit="session\.role === 'admin' \|\| session\.role === 'cashier'"/);
     const modal = posTemplate.indexOf('/assets/js/components/ProductEditModal.js?v=');
     assert.ok(modal > 0 && hasCacheVersionSince(posTemplate, 'components/ProductEditModal.js', '20261109'), 'the editor is loaded');
     assert.ok(modal < posTemplate.indexOf('/assets/js/components/CatalogPanel.js'), 'before the panel that uses it');

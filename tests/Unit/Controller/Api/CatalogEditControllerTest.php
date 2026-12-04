@@ -65,7 +65,7 @@ final class CatalogEditControllerTest extends TestCase
         self::assertStringContainsString('no-store', (string) $response->headers->get('Cache-Control'));
     }
 
-    public function testACashierIsRefusedEveryEditEndpointAndNothingRuns(): void
+    public function testACashierUsesEveryEditEndpointAndIsRecordedAsTheAuthor(): void
     {
         $controller = $this->controller();
         $responses = [
@@ -76,9 +76,19 @@ final class CatalogEditControllerTest extends TestCase
         ];
 
         foreach ($responses as $response) {
-            self::assertSame(403, $response->getStatusCode());
-            self::assertSame('Acceso denegado — solo administradores', self::json($response)['error']);
+            self::assertSame(200, $response->getStatusCode());
         }
+        self::assertSame(['saveOverride', 7, 0, '4006381333931', null, 5, 3, null], $this->calls[1]);
+        self::assertSame(['setStock', 7, 0, 3, 5, 3, null], $this->calls[3]);
+    }
+
+    public function testASessionWithAnUnknownRoleIsRefusedAndNothingRuns(): void
+    {
+        $guest = ['user_id' => 9, 'role' => 'guest', 'terminal_id' => 3];
+        $response = $this->controller()->setStock(self::jsonRequest(['quantity' => 3], $guest), 7, 0);
+
+        self::assertSame(403, $response->getStatusCode());
+        self::assertSame('Acceso denegado', self::json($response)['error']);
         self::assertSame([], $this->calls);
     }
 
@@ -125,12 +135,12 @@ final class CatalogEditControllerTest extends TestCase
         self::assertSame(['setPrice', 7, 71, '270,00', 21, 1, 3, null], $this->calls[0]);
     }
 
-    public function testACashierCannotChangeAPrice(): void
+    public function testACashierChangesAPrice(): void
     {
         $response = $this->controller()->setPrice(self::jsonRequest(['price' => 10, 'vat_rate' => 21], self::CASHIER), 7, 0);
 
-        self::assertSame(403, $response->getStatusCode());
-        self::assertSame([], $this->calls);
+        self::assertSame(200, $response->getStatusCode());
+        self::assertSame(['setPrice', 7, 0, 10, 21, 5, 3, null], $this->calls[0]);
     }
 
     public function testARefusedEditAnswersItsStatusAndReason(): void

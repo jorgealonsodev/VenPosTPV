@@ -28,6 +28,8 @@ Cada vez que se saca un ticket se puede sacar también el ticket regalo: el bot�
 
 El ticket regalo lleva el título «TICKET REGALO», la tienda, la fecha, la referencia, los artículos con su cantidad («Cant: 2») y el código de barras, para que la tienda pueda escanearlo en un cambio. No lleva precios, descuentos, totales, forma de pago ni ningún QR (el QR tributario de VERI*FACTU lleva el importe). Si la caja no tiene impresora, o la impresora falla, se abre el PDF del ticket regalo.
 
+En una caja con impresora, la pantalla de cobro tiene la casilla «Imprimir también ticket regalo» encima del botón de cobrar: si se marca antes de cobrar, el ticket regalo sale solo después del ticket normal, sin pulsar nada más. Viene sin marcar en cada venta.
+
 Si se pide el ticket regalo, la pantalla de cobro ya no se cierra sola: espera a «Terminar» o «Nueva venta».
 
 ## Quién atendió

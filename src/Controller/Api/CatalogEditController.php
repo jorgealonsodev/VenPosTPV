@@ -13,7 +13,7 @@ use VenPosTPV\Service\Catalog\CatalogEditService;
 use VenPosTPV\Service\Catalog\Exception\CatalogEditException;
 
 /**
- * «Modo edición» of the sale screen, for administrators only: the stock, the price
+ * «Modo edición» of the sale screen, for administrators and cashiers: the stock, the price
  * with VAT and VAT rate, the EAN and the reference of a product (attribute 0) or of
  * one of its combinations, written to PrestaShop first and then locally.
  */
@@ -74,8 +74,9 @@ class CatalogEditController
         if ($session->get('user_id') === null) {
             return self::noStore(new JsonResponse(['error' => 'Unauthorized'], Response::HTTP_UNAUTHORIZED));
         }
-        if ($session->get('role') !== 'admin') {
-            return self::noStore(new JsonResponse(['error' => 'Acceso denegado — solo administradores'], Response::HTTP_FORBIDDEN));
+        // Administrators and cashiers edit; the change is recorded with its author.
+        if (!\in_array($session->get('role'), ['admin', 'cashier'], true)) {
+            return self::noStore(new JsonResponse(['error' => 'Acceso denegado'], Response::HTTP_FORBIDDEN));
         }
         if ($jsonBody && $request->getContentTypeFormat() !== 'json') {
             return self::noStore(new JsonResponse(['error' => 'Se espera un cuerpo JSON'], Response::HTTP_UNSUPPORTED_MEDIA_TYPE));

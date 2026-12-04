@@ -98,7 +98,40 @@ async function testAFailedPrintOpensTheGiftPdf() {
     assert.deepEqual(loaded.calls.slice(1), [['ticketGift', 7, null], ['ticketGiftPdf', 7, null]]);
 }
 
+async function testTheBoxTickedBeforeChargingPrintsTheGiftTicketAfterTheSaleTicket() {
+    const loaded = load('escpos', { order_id: 7, total: 61.92, change_due: 8.08 });
+    assert.equal(loaded.state.giftWanted.value, false, 'unticked by default');
+    loaded.state.giftWanted.value = true;
+    await pay(loaded);
+    await loaded.clock.advance(5000);
+    assert.deepEqual(loaded.calls, [['ticketReprintSale', 7], ['ticketGift', 7, null]], 'the sale ticket first, then the gift one, with no extra click');
+    assert.equal(loaded.state.giftStatus.value, 'Ticket regalo impreso.');
+    assert.equal(completes(loaded.emitted).length, 0, 'the screen stays for the cashier, as with the button');
+}
+
+async function testTheBoxOnAnAgentTillQueuesTheGiftTicket() {
+    const loaded = load('agent', { order_id: 5, total: 61.92, change_due: 8.08, print_status: 'queued', print_job_id: 10 }, { printed: false, print_status: 'queued', print_job_id: 12 });
+    loaded.state.giftWanted.value = true;
+    await pay(loaded);
+    await loaded.clock.advance(1000);
+    assert.deepEqual(loaded.calls, [['ticketGift', 5, null]]);
+    assert.equal(loaded.state.giftStatus.value, 'Ticket regalo enviado a la impresora de la caja.');
+}
+
+async function testAFailedChargePrintsNoGiftTicket() {
+    const loaded = load('escpos', { order_id: 7, total: 61.92, change_due: 8.08 });
+    loaded.state.giftWanted.value = true;
+    loaded.state.method.value = 'cash';
+    loaded.state.cashInput.value = '1';
+    await loaded.state.handleConfirm();
+    await loaded.clock.advance(5000);
+    assert.deepEqual(loaded.calls, [], 'nothing charged, nothing printed');
+}
+
 (async () => {
+    await testTheBoxTickedBeforeChargingPrintsTheGiftTicketAfterTheSaleTicket();
+    await testTheBoxOnAnAgentTillQueuesTheGiftTicket();
+    await testAFailedChargePrintsNoGiftTicket();
     await testEscPosPrintsTheSaleTicketThenTheGiftTicketAndWaitsForTheCashier();
     await testWithoutTheGiftTicketTheScreenStillClosesInTwoSeconds();
     await testAnAgentTillQueuesTheGiftTicketAndStaysOpen();
