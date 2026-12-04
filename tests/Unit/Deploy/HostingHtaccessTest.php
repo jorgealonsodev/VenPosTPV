@@ -25,8 +25,10 @@ final class HostingHtaccessTest extends TestCase
         foreach ([
             'RewriteCond %{HTTPS} !=on',
             'RewriteCond %{HTTP:X-Forwarded-Proto} !https [NC]',
-            'RewriteCond %{REQUEST_URI} !^/\.well-known/',
-            'RewriteRule ^ https://%{HTTP_HOST}%{REQUEST_URI} [R=301,L]',
+            'RewriteCond %{THE_REQUEST} !\s/\.well-known/',
+            // The request line, not REQUEST_URI: the root .htaccess rewrote that to public/.
+            'RewriteCond %{THE_REQUEST} ^\S+\s+(/[^?\s]*)', // the query string is appended by Apache
+            'RewriteRule ^ https://%{HTTP_HOST}%1 [R=301,NE,L]',
         ] as $line) {
             self::assertStringContainsString($line, $public);
         }
