@@ -86,7 +86,7 @@ Las nuevas funcionalidades que necesitan preparar algo añaden su paso a esta mi
 
 El TPV solo funciona por HTTPS: una dirección `http://` se redirige a `https://` (salvo `/.well-known/`, para renovar el certificado) y todas las respuestas llevan `Strict-Transport-Security`, así que el navegador ya no vuelve a usar HTTP. El subdominio necesita un certificado válido antes de instalar. Las páginas de error del propio Apache no dicen el nombre del servidor.
 
-Sin sesión iniciada, la API responde igual a una ruta de administrador que a cualquier otra que pida sesión (`401`), y un método equivocado responde como una ruta que no existe (`404`). Con sesión, los mensajes siguen diciendo por qué se rechaza. El estado de la sincronización (`/api/sync/status`) también pide sesión.
+Sin sesión iniciada, la API responde igual a una ruta de administrador que a cualquier otra que pida sesión (`401`), y un método equivocado responde como una ruta que no existe (`404`). Con sesión, los mensajes siguen diciendo por qué se rechaza. El estado de la sincronización (`/api/sync/status`) también pide sesión. Todo lo que se envía a la API tiene que llegar como JSON (`Content-Type: application/json`); cualquier otro contenido se rechaza con `415`, así que no llega al TPV nada que el filtro del hosting no haya podido revisar.
 
 ## Modo mantenimiento
 
