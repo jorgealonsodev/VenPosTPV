@@ -11,10 +11,13 @@ ErrorDocument 403 "Forbidden"
 
     # HTTPS only (pentest 2026-12-04 #1). Behind a proxy that already terminated TLS,
     # the proxy says so in X-Forwarded-Proto. Certificate renewals stay on HTTP.
+    # The address is taken from the request line: the root .htaccess has already
+    # rewritten REQUEST_URI to public/.
     RewriteCond %{HTTPS} !=on
     RewriteCond %{HTTP:X-Forwarded-Proto} !https [NC]
-    RewriteCond %{REQUEST_URI} !^/\.well-known/
-    RewriteRule ^ https://%{HTTP_HOST}%{REQUEST_URI} [R=301,L]
+    RewriteCond %{THE_REQUEST} !\s/\.well-known/
+    RewriteCond %{THE_REQUEST} ^\S+\s+(/[^?\s]*)
+    RewriteRule ^ https://%{HTTP_HOST}%1 [R=301,NE,L]
 
     # The TPV is private: known search and AI crawlers get 403 (robots.txt stays
     # readable so polite crawlers see "Disallow: /"). WhatsApp's link preview passes.
