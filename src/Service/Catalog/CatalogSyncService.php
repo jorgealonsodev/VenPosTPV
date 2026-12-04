@@ -685,6 +685,31 @@ class CatalogSyncService
     }
 
     /**
+     * The stock read of the POS timer: at most one at a time across every till. While
+     * another timer read runs it returns null at once, without asking PrestaShop. On
+     * 2026-12-04 overlapping reads of every open POS, each taking minutes, filled all
+     * the PHP workers of the hosting and hung the TPV.
+     *
+     * @return array{stock: int}|null null when another timer read is running
+     */
+    public function syncStockUnlessRunning(): ?array
+    {
+        $name = "CONCAT('tpv_stock_read_', MD5(DATABASE()))";
+        if ((int) $this->connection->fetchOne("SELECT GET_LOCK($name, ?)", [0]) !== 1) {
+            return null;
+        }
+        try {
+            return $this->syncStock();
+        } finally {
+            try {
+                $this->connection->fetchOne("SELECT RELEASE_LOCK($name)");
+            } catch (\Throwable) {
+                // A lost session already freed it.
+            }
+        }
+    }
+
+    /**
      * Whether the stock was read from PrestaShop less than $seconds ago (by the cron's
      * minute job or anyone else). A date in the future (a clock that was ahead) or a
      * log that cannot be read counts as not fresh, so the stock is read again.

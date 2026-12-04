@@ -159,12 +159,15 @@ class SyncStatusController
         // task (tpv:catalog:sync --full).
         $counts = null;
         $catalogError = null;
+        $stockBusy = false;
         $stockFresh = !$manual && $this->catalogSyncService->stockSyncedWithin(self::TIMER_STOCK_FRESH_SECONDS);
         try {
             if ($manual && !$stockSkipped) {
                 $counts = $this->catalogSyncService->syncStock(self::CLICK_STOCK_LOCK_WAIT_SECONDS);
             } elseif (!$manual && !$stockFresh) {
-                $counts = $this->catalogSyncService->syncStock();
+                // One timer read at a time across every till: the others skip it.
+                $counts = $this->catalogSyncService->syncStockUnlessRunning();
+                $stockBusy = $counts === null;
             }
         } catch (\Throwable $e) {
             if ($this->outboxSync === null) {
@@ -174,7 +177,7 @@ class SyncStatusController
             $catalogError = $e->getMessage();
         }
 
-        $data = ['queued' => true, 'counts' => $counts, 'stock_fresh' => $stockFresh];
+        $data = ['queued' => true, 'counts' => $counts, 'stock_fresh' => $stockFresh, 'stock_busy' => $stockBusy];
         if ($this->outboxSync !== null) {
             $data['outbox'] = $outbox;
             $data['catalog_error'] = $catalogError;

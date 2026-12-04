@@ -687,6 +687,46 @@ final class CatalogSyncServiceTest extends TestCase
         $this->assertSame(['lock', 'unlock'], $events);
     }
 
+    public function testTheTimerReadSkipsWithoutAskingPrestaShopWhileAnotherTimerReadRuns(): void
+    {
+        $sqls = [];
+        $conn = $this->createMock(Connection::class);
+        $conn->method('fetchOne')->willReturnCallback(static function (string $sql, array $params = []) use (&$sqls): mixed {
+            $sqls[] = [$sql, $params];
+
+            return str_contains($sql, 'tpv_stock_read_') && str_contains($sql, 'GET_LOCK') ? 0 : 1;
+        });
+        $apiClient = $this->createMockApiClient();
+        $apiClient->expects($this->never())->method('getStockAvailables');
+
+        $result = (new CatalogSyncService($apiClient, $conn, $this->createMockSyncLogRepo()))->syncStockUnlessRunning();
+
+        $this->assertNull($result);
+        $this->assertSame([0], $sqls[0][1], 'it does not wait for the lock');
+        $this->assertCount(1, $sqls, 'nothing else ran');
+    }
+
+    public function testTheTimerReadReadsTheStockAndFreesItsLock(): void
+    {
+        $sqls = [];
+        $conn = $this->createMock(Connection::class);
+        $conn->method('isTransactionActive')->willReturn(true);
+        $conn->method('executeStatement')->willReturn(1);
+        $conn->method('fetchOne')->willReturnCallback(static function (string $sql) use (&$sqls): mixed {
+            $sqls[] = $sql;
+
+            return 1;
+        });
+        $apiClient = $this->createMockApiClient();
+        $apiClient->expects($this->once())->method('getStockAvailables')->willReturn([]);
+
+        $result = (new CatalogSyncService($apiClient, $conn, $this->createMockSyncLogRepo()))->syncStockUnlessRunning();
+
+        $this->assertSame(['stock' => 0], $result);
+        $this->assertStringContainsString('RELEASE_LOCK', end($sqls));
+        $this->assertStringContainsString('tpv_stock_read_', end($sqls));
+    }
+
     /** The manual click passes a short wait; the cron and the timer keep the default. */
     public function testTheStockSyncWaitsForTheCatalogLockAsLongAsItIsTold(): void
     {

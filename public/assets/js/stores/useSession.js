@@ -333,15 +333,24 @@ const useSession = (function () {
         syncPollTimer = setTimeout(doPoll, syncPollInterval);
     }
 
+    let stockSyncRunning = false;
+    function stockSyncCall() {
+        if (stockSyncRunning) return;
+        stockSyncRunning = true;
+        ApiClient.syncNow().catch(() => {}).finally(() => { stockSyncRunning = false; });
+    }
+
     function startStockSyncTimer() {
         stopStockSyncTimer();
         const seconds = Number(session.stockSyncIntervalSeconds || 0);
         if (seconds <= 0) return;
-        // Sync immediately on start, then every N seconds
-        ApiClient.syncNow().catch(() => {});
+        // Sync immediately on start, then every N seconds. A tick while the previous
+        // call still runs sends nothing: overlapping calls once filled every PHP worker
+        // of the hosting and hung the TPV.
+        stockSyncCall();
         stockSyncTimer = setInterval(() => {
             if (!session.user || !session.online) return;
-            ApiClient.syncNow().catch(() => {});
+            stockSyncCall();
         }, seconds * 1000);
     }
 

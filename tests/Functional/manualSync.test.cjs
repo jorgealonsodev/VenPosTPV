@@ -50,8 +50,11 @@ function testOnlyTheHeaderButtonIsManual() {
     const session = fs.readFileSync(path.join(ROOT, 'public/assets/js/stores/useSession.js'), 'utf8');
     const timer = session.match(/function startStockSyncTimer\(\) \{[\s\S]*?\n    \}\n/);
     assert.ok(timer, 'useSession.startStockSyncTimer is present');
-    assert.doesNotMatch(timer[0], /syncNow\(true\)/, 'the timer never forces the retries');
-    assert.match(timer[0], /ApiClient\.syncNow\(\)/);
+    const call = session.match(/function stockSyncCall\(\) \{[\s\S]*?\n    \}\n/);
+    assert.ok(call, 'useSession.stockSyncCall is present');
+    assert.match(timer[0], /stockSyncCall\(\)/);
+    assert.doesNotMatch(timer[0] + call[0], /syncNow\(true\)/, 'the timer never forces the retries');
+    assert.match(call[0], /ApiClient\.syncNow\(\)/);
 }
 
 function testThePageLoadsTheNewVersions() {
