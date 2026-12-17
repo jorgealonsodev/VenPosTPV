@@ -67,6 +67,10 @@ final class TicketData
         // ticketDiscountLabel is «Cupón»), after the lines' own discounts; 0 without one.
         public readonly float $ticketDiscount = 0.0,
         public readonly string $ticketDiscountLabel = 'Dto. ticket',
+        // A mixed payment: the cash and card parts, printed under «Metodo: Mixto».
+        // Null for every other payment method.
+        /** @var array{cash: float, card: float}|null */
+        public readonly ?array $mixedSplit = null,
     ) {
     }
 

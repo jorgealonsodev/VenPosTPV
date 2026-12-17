@@ -212,6 +212,10 @@ class EscPosTicketBuilder
                 }
             }
             $printer->text('Metodo: ' . $ticketData->paymentMethodLabel() . "\n");
+            if ($ticketData->mixedSplit !== null) {
+                $printer->text('Efectivo: ' . number_format($ticketData->mixedSplit['cash'], 2) . " €\n");
+                $printer->text('Tarjeta: ' . number_format($ticketData->mixedSplit['card'], 2) . " €\n");
+            }
             // Nothing is tendered when the exchange credit pays the whole sale.
             if ($ticketData->paymentMethod !== 'exchange') {
                 $printer->text('Entrega: ' . number_format($ticketData->amountTendered, 2) . " €\n");

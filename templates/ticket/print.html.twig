@@ -124,7 +124,9 @@
         {% if ticket.exchangeCredit is not null %}<div>Abono aplicado: {{ ticket.exchangeCredit|number_format(2, ',', '.') }} €</div>
         {% if ticket.exchangeCreditNote %}<div>Abono: {{ ticket.exchangeCreditNote }}</div>
         {% endif %}{% endif %}<div>Metodo: {{ ticket.exchangeCredit is not null or ticket.paymentMethod == 'transfer' ? ticket.paymentMethodLabel() : ticket.paymentMethod|capitalize }}</div>
-        {% if ticket.paymentMethod != 'exchange' %}<div>Entrega: {{ ticket.amountTendered|number_format(2, ',', '.') }} €</div>
+        {% if ticket.mixedSplit %}<div>Efectivo: {{ ticket.mixedSplit.cash|number_format(2, ',', '.') }} €</div>
+        <div>Tarjeta: {{ ticket.mixedSplit.card|number_format(2, ',', '.') }} €</div>
+        {% endif %}{% if ticket.paymentMethod != 'exchange' %}<div>Entrega: {{ ticket.amountTendered|number_format(2, ',', '.') }} €</div>
         {% endif %}{% if ticket.changeDue > 0 %}
             <div>Cambio: {{ ticket.changeDue|number_format(2, ',', '.') }} €</div>
         {% endif %}{% if ticket.transfer %}{% if ticket.transfer.pending %}<div class="bold">Pendiente de pago por transferencia</div>{% endif %}{% if ticket.transfer.account %}<div>Cuenta: {{ ticket.transfer.account }}</div><div>Concepto: {{ ticket.reference }}</div>{% endif %}{% endif %}{% if ticket.leftoverVoucher %}<div class="bold">Saldo pendiente del vale: {{ ticket.leftoverVoucher.code }} — {{ ticket.leftoverVoucher.amount|number_format(2, ',', '.') }} €</div>

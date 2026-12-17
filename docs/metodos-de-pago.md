@@ -23,6 +23,18 @@ Mientras no se elija nada, están todos activos: una instalación que nunca ha t
 
 Las devoluciones no cambian: se devuelve según cómo se pagó el ticket.
 
+## Ticket de un pago mixto
+
+Debajo de «Metodo» el ticket muestra cuánto se pagó con cada forma:
+
+```
+Metodo: Mixto
+Efectivo: 70,00 €
+Tarjeta: 20,00 €
+```
+
+El reparto se guarda con la venta, así que la reimpresión de un ticket mixto anterior también lo muestra.
+
 ## Reglas
 
 - Tiene que quedar al menos un método activo («Deja al menos un método de pago activo»).
