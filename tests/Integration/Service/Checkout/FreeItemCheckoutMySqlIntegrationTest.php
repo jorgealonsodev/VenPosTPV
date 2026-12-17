@@ -417,6 +417,58 @@ final class FreeItemCheckoutMySqlIntegrationTest extends TestCase
         $this->assertSame(['status' => 'pending', 'last_error' => 'Falta configurar el artículo libre en PrestaShop'], $row);
     }
 
+    /**
+     * The generic product was deleted in PrestaShop after the setup: the sale waits,
+     * the stored ids are forgotten so the «free-item-products» step sets them up
+     * again, and the sale goes up on the recreated product.
+     */
+    public function testAGenericProductDeletedInPrestaShopIsSetUpAgainAndTheSaleWaits(): void
+    {
+        $this->setUpGenericProducts();
+        $result = $this->service()->createOrder(1, self::cart([['product_id' => self::PRODUCT, 'name' => 'Camiseta', 'price' => self::PRICE, 'qty' => 1], self::free('Arreglo', 5.0)], 17.1), 'card', 0.0);
+        $this->makeDue($result['order_id']);
+        $client = $this->createMock(PsOrderClient::class);
+        $client->expects($this->once())->method('createReferencedOrder')
+            ->willThrowException(CheckoutException::psRejected(422, '{"products.1.id_product":"Product not found"}'));
+
+        (new OutboxSync($this->connection, $client))->run();
+
+        $row = $this->connection->fetchAssociative('SELECT status, last_error FROM outbox WHERE order_id = ?', [$result['order_id']]);
+        $this->assertSame(['status' => 'pending', 'last_error' => 'Falta configurar el artículo libre en PrestaShop'], $row, 'retried, not an incident');
+        $this->assertSame([], (new FreeItemSettingsStore($this->connection))->loadPsProducts(), 'the setup runs again');
+
+        $this->setUpGenericProducts(['21.00' => 31, '10.00' => 32]);
+        $this->makeDue($result['order_id']);
+        $sent = null;
+        $client = $this->createMock(PsOrderClient::class);
+        $client->expects($this->once())->method('createReferencedOrder')->willReturnCallback(static function (array $payload) use (&$sent): array {
+            $sent = $payload;
+
+            return ['order_id' => 9471002, 'reference' => $payload['reference'], 'total_paid' => 17.1, 'replayed' => false];
+        });
+
+        (new OutboxSync($this->connection, $client))->run();
+
+        $this->assertSame([31, 3101], [$sent['products'][1]['id_product'], $sent['products'][1]['id_product_attribute']]);
+        $this->assertSame('done', $this->connection->fetchOne('SELECT status FROM outbox WHERE order_id = ?', [$result['order_id']]));
+    }
+
+    public function testACatalogProductNotFoundInPrestaShopIsStillAnIncident(): void
+    {
+        $this->setUpGenericProducts();
+        $result = $this->service()->createOrder(1, self::cart([['product_id' => self::PRODUCT, 'name' => 'Camiseta', 'price' => self::PRICE, 'qty' => 1], self::free('Arreglo', 5.0)], 17.1), 'card', 0.0);
+        $this->makeDue($result['order_id']);
+        $client = $this->createMock(PsOrderClient::class);
+        $client->expects($this->once())->method('createReferencedOrder')
+            ->willThrowException(CheckoutException::psRejected(422, '{"products.0.id_product":"Product not found"}'));
+
+        (new OutboxSync($this->connection, $client))->run();
+
+        $row = $this->connection->fetchAssociative('SELECT status, last_error FROM outbox WHERE order_id = ?', [$result['order_id']]);
+        $this->assertSame(['status' => 'incident', 'last_error' => 'PrestaShop rejected the order (HTTP 422): {"products.0.id_product":"Product not found"}'], $row);
+        $this->assertCount(2, (new FreeItemSettingsStore($this->connection))->loadPsProducts(), 'the setup is kept');
+    }
+
     public function testACatalogLineWithTheIdOfAGenericProductIsA422AndStoresNothing(): void
     {
         $this->setUpGenericProducts(['21.00' => self::PRODUCT]);
