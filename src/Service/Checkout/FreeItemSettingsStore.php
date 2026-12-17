@@ -99,6 +99,16 @@ class FreeItemSettingsStore
         );
     }
 
+    /**
+     * Drops the stored ids, so FreeItemSetupService::isComplete() is false and the
+     * «free-item-products» provisioning step runs the setup again (used when
+     * PrestaShop no longer has the generic product).
+     */
+    public function forgetPsProducts(): void
+    {
+        $this->connection->executeStatement('DELETE FROM app_setting WHERE name = ?', [self::PS_PRODUCTS]);
+    }
+
     /** @return list<int> the PrestaShop ids of the generic products */
     public function genericProductIds(): array
     {

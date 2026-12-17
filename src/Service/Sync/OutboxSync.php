@@ -349,6 +349,15 @@ class OutboxSync
         try {
             $order = $this->client->createReferencedOrder($payload);
         } catch (CheckoutException $e) {
+            if ($e->getCode() === 422 && $this->genericProductMissing($e->getMessage(), $products)) {
+                // The generic product was deleted in PrestaShop after the setup: forget its
+                // ids so the «free-item-products» provisioning step creates it again, and wait.
+                $this->logger?->warning('Free item generic product missing in PrestaShop, setting it up again: {error}', ['error' => $e->getMessage()]);
+                $this->freeItemSettings()->forgetPsProducts();
+
+                return $this->retry($row, 'Falta configurar el artículo libre en PrestaShop');
+            }
+
             return $e->getCode() === 422 ? $this->incident($row, $e->getMessage()) : $this->retry($row, $e->getMessage());
         } catch (\InvalidArgumentException $e) {
             return $this->incident($row, $e->getMessage());
@@ -357,6 +366,31 @@ class OutboxSync
         }
 
         return $this->link($row, $order);
+    }
+
+    /**
+     * True when PrestaShop answered «Product not found» for a free item line, whose
+     * product is the generic one of the setup.
+     *
+     * @param mixed $products the products sent, free lines already resolved
+     */
+    private function genericProductMissing(string $error, mixed $products): bool
+    {
+        if (!\is_array($products) || preg_match_all('/"products\.(\d+)\.id_product":"Product not found"/', $error, $matches) < 1) {
+            return false;
+        }
+        foreach ($matches[1] as $index) {
+            if ((($products[(int) $index] ?? null)['free_item'] ?? false) === true) {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    private function freeItemSettings(): FreeItemSettingsStore
+    {
+        return $this->freeItemSettings ?? new FreeItemSettingsStore($this->connection);
     }
 
     /**
@@ -379,7 +413,7 @@ class OutboxSync
             if (!\is_array($product) || ($product['free_item'] ?? false) !== true) {
                 continue;
             }
-            $generic ??= ($this->freeItemSettings ?? new FreeItemSettingsStore($this->connection))->loadPsProducts();
+            $generic ??= $this->freeItemSettings()->loadPsProducts();
             $entry = is_numeric($product['vat_rate'] ?? null) ? ($generic[FreeItemSettingsStore::rateKey((float) $product['vat_rate'])] ?? null) : null;
             $combination = $entry['slots'][(int) ($product['slot'] ?? 0)] ?? null;
             if ($combination === null) {
