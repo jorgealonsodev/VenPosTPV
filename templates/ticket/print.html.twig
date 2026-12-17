@@ -123,7 +123,7 @@
 
         {% if ticket.exchangeCredit is not null %}<div>Abono aplicado: {{ ticket.exchangeCredit|number_format(2, ',', '.') }} €</div>
         {% if ticket.exchangeCreditNote %}<div>Abono: {{ ticket.exchangeCreditNote }}</div>
-        {% endif %}{% endif %}<div>Metodo: {{ ticket.exchangeCredit is not null or ticket.paymentMethod == 'transfer' ? ticket.paymentMethodLabel() : ticket.paymentMethod|capitalize }}</div>
+        {% endif %}{% endif %}<div>Metodo: {{ ticket.paymentMethodLabel() }}</div>
         {% if ticket.mixedSplit %}<div>Efectivo: {{ ticket.mixedSplit.cash|number_format(2, ',', '.') }} €</div>
         <div>Tarjeta: {{ ticket.mixedSplit.card|number_format(2, ',', '.') }} €</div>
         {% endif %}{% if ticket.paymentMethod != 'exchange' %}<div>Entrega: {{ ticket.amountTendered|number_format(2, ',', '.') }} €</div>

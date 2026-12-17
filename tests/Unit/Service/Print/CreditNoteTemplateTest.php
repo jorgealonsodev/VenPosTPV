@@ -105,7 +105,11 @@ final class CreditNoteTemplateTest extends TestCase
     {
         // sha1 of the HTML rendered before the exchange credit was added (HEAD 8f64b2a),
         // without its <style>: the page layout (width, margins) may change, the content not.
-        $this->assertSame('136b50789f0d70203e152aba426f1eba01c07d8c', sha1(self::withOldCashierLine(self::withoutStyle($this->render(null)))));
+        // The method was then printed in English («Cash»); it is now the Spanish label.
+        $html = $this->render(null);
+        $this->assertStringContainsString('<div>Metodo: Efectivo</div>', $html);
+        $html = str_replace('<div>Metodo: Efectivo</div>', '<div>Metodo: Cash</div>', $html);
+        $this->assertSame('136b50789f0d70203e152aba426f1eba01c07d8c', sha1(self::withOldCashierLine(self::withoutStyle($html))));
     }
 
     public function testOrdinaryCreditNoteRendersTheSameHtmlAsBeforeExchanges(): void

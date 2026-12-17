@@ -61,6 +61,13 @@ final class TicketMixedPaymentTest extends TestCase
         $this->assertStringContainsString("Metodo: Mixto\nEfectivo: 70.00 \x80\nTarjeta: 20.00 \x80\n", $bytes);
     }
 
+    public function testThePdfTicketNamesThePaymentMethodInSpanish(): void
+    {
+        foreach (['cash' => 'Efectivo', 'card' => 'Tarjeta', 'mixed' => 'Mixto', 'voucher' => 'Vale'] as $method => $label) {
+            $this->assertStringContainsString('<div>Metodo: ' . $label . '</div>', $this->html($this->ticket($method, null)), $method);
+        }
+    }
+
     public function testATicketPaidOneWayHasNoSplit(): void
     {
         $this->assertStringNotContainsString('Efectivo:', $this->html($this->ticket('cash', null)));
