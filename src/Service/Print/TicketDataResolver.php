@@ -150,7 +150,27 @@ class TicketDataResolver
             transfer: ($breakdown['payment_method'] ?? null) === 'transfer' ? $this->transferInfo((int) $row['id'], (int) $row['terminal_id']) : null,
             ticketDiscount: $ticketDiscount,
             ticketDiscountLabel: self::ticketDiscountLabel($breakdown),
+            mixedSplit: self::mixedSplit($breakdown),
         );
+    }
+
+    /**
+     * The cash and card parts of a mixed payment (payment_breakdown.tender), as the
+     * ticket prints them; null for any other payment method or a sale without them.
+     *
+     * @param array<string, mixed> $breakdown
+     *
+     * @return array{cash: float, card: float}|null
+     */
+    private static function mixedSplit(array $breakdown): ?array
+    {
+        $tender = $breakdown['tender'] ?? null;
+        if (($breakdown['payment_method'] ?? null) !== 'mixed' || !\is_array($tender)
+            || !is_numeric($tender['cash'] ?? null) || !is_numeric($tender['card'] ?? null)) {
+            return null;
+        }
+
+        return ['cash' => round((float) $tender['cash'], 2), 'card' => round((float) $tender['card'], 2)];
     }
 
     /**
