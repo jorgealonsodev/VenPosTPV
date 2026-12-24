@@ -18,7 +18,7 @@ Delivery: one branch per task, T1 deployed first. Runner: PHPUnit with `.runtime
 Out: stock, barcode, labels (no catalog product); 20 lines per rate; category stays «Sin categoría» (docs/prd/informes-ventas.md).
 
 ## Tasks
-- [ ] T1 S1 — delegated; code 5e01171, verified (PASS after the script version fix); deploy in progress
+- [x] T1 S1 — delegated; 5e01171, 770e393, merged in 20884ef, deployed 2026-12-24 12:06; real refund by the shop pending
 - [ ] T2 S4, S5, S7 — delegated, parallel with T1 (disjoint files, own worktree), in progress
 - [ ] T3 S3, S6 — after T1 (shares RefundScreen.js and OutboxSync.php)
 - [ ] T4 S8, S9 — after T1 (shares CheckoutService.php and the module)
@@ -33,3 +33,4 @@ Out: stock, barcode, labels (no catalog product); 20 lines per rate; category st
 - L6 (2026-12-24) Told the user that catalog-only refunds of mixed-rate sales use the average VAT and should be reviewed apart; user: «haz lo que consideres mas optimo». Taken: S10/T5, after T1.
 - L7 (2026-12-24) The 3 failures of the base suite only needed a MySQL container to run `mysqldump` in. With a throwaway mysql:8.0 and `TPV_TEST_MYSQL_CONTAINER` set to its name, the backup, journal reset and journal guard tests pass (8 tests, 134 assertions). Set that variable in every later full run.
 - L8 (2026-12-24) Independent verification of 5e01171: S1 behavior PASS against the real module code on a fake shop, 0 differences in 137 lines of catalog, online, no-ticket and exchange refunds. Blocker: `templates/pos.html.twig` kept the old `?v=` of RefundScreen.js, so the till could keep the old screen; fixed. The test cleanup now restores the fiscal chain head. Deploy order: new classes, then OutboxSync, FiscalRecorder, TicketDataResolver, RefundService, rotate `var/cache/prod`, then RefundScreen.js and the template.
+- L9 (2026-12-24 12:06) T1 deployed to tpv.clubnatacion.com from main 20884ef: 8 files, server copies matched 0b607bb before, byte comparison matches after, cache rotated to `prod.old-20261224120646`, login 200, new RefundScreen.js served. Hosting and module zips rebuilt. No module change or migration. main not pushed.
