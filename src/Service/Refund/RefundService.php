@@ -11,6 +11,7 @@ use VenPosTPV\Service\Cash\CashSessionService;
 use VenPosTPV\Service\Cash\Exception\NoOpenCashSessionException;
 use VenPosTPV\Service\Catalog\CatalogPriceResolver;
 use VenPosTPV\Service\Catalog\Exception\ProductNotInCatalogException;
+use VenPosTPV\Service\Checkout\FreeItemLine;
 use VenPosTPV\Service\Fiscal\FiscalRecorder;
 use VenPosTPV\Service\Fiscal\Journal\FiscalJournalIntents;
 use VenPosTPV\Service\PrestaShop\CouponCreationService;
@@ -530,7 +531,7 @@ class RefundService
      * @param array<string, mixed> $order
      * @param array<int, array<string, mixed>>|null $lines
      *
-     * @return array{0: array<int, array{line_index: int, product_id: int, id_product_attribute: int, quantity: int, amount: float, restock: bool}>, 1: float, 2: ?float, 3: float}
+     * @return array{0: array<int, array{line_index: int, product_id: int, id_product_attribute: int, quantity: int, amount: float, restock: bool, free_item?: true, name?: string}>, 1: float, 2: ?float, 3: float}
      */
     private function planAmounts(array $order, ?array $lines, ?float $exchangeTotal): array
     {
@@ -548,9 +549,9 @@ class RefundService
     }
 
     /**
-     * @param array<int, array{product_id: int, id_product_attribute: int, quantity: int, amount: float, restock: bool}> $planned
+     * @param array<int, array{line_index: int, product_id: int, id_product_attribute: int, quantity: int, amount: float, restock: bool, free_item?: true, name?: string}> $planned
      *
-     * @return array<int, array{id_product: int, id_product_attribute: int, quantity: int, amount: float, restock: bool}>
+     * @return array<int, array{id_product: int, id_product_attribute: int, quantity: int, amount: float, restock: bool, free_item?: true, line_index?: int}>
      */
     private static function moduleLines(array $planned): array
     {
@@ -560,11 +561,12 @@ class RefundService
             'quantity' => $line['quantity'],
             'amount' => $line['amount'],
             'restock' => $line['restock'],
-        ], $planned);
+            // A free item's order line is found when the slip is sent (OutboxSync, A6.3).
+        ] + (isset($line['free_item']) ? ['free_item' => true, 'line_index' => $line['line_index']] : []), $planned);
     }
 
     /**
-     * @param array<int, array{line_index: ?int, product_id: int, id_product_attribute: int, quantity: int, amount: float, restock: bool}> $planned
+     * @param array<int, array{line_index: ?int, product_id: int, id_product_attribute: int, quantity: int, amount: float, restock: bool, free_item?: true, name?: string}> $planned
      * @param array<int, array<string, mixed>>|null $orderLines the online order's lines, to store their names
      */
     private function insertRefundLines(int $refundId, array $planned, ?array $orderLines): void
@@ -581,6 +583,9 @@ class RefundService
             ];
             if ($orderLines !== null) {
                 $refundLine['name'] = mb_substr((string) ($orderLines[$line['line_index']]['name'] ?? ''), 0, 255);
+            } elseif (isset($line['free_item'])) {
+                // No product to read it from: the product report groups free items by name.
+                $refundLine['name'] = mb_substr($line['name'], 0, 255);
             }
             $this->conn->insert('refund_line', $refundLine);
         }
@@ -1306,7 +1311,7 @@ class RefundService
      * @param array<string, mixed> $order
      * @param array<int, array<string, mixed>>|null $requested
      *
-     * @return array<int, array{line_index: int, product_id: int, id_product_attribute: int, quantity: int, amount: float, restock: bool}>
+     * @return array<int, array{line_index: int, product_id: int, id_product_attribute: int, quantity: int, amount: float, restock: bool, free_item?: true, name?: string}>
      */
     private function planLines(array $order, ?array $requested): array
     {
@@ -1346,7 +1351,9 @@ class RefundService
 
             $orderLine = $orderLines[$index];
             $productId = (int) ($orderLine['product_id'] ?? 0);
-            if ($productId <= 0 || !isset($orderLine['paid_total'])) {
+            // A free item has no product by design (articulo-libre.md, A6.1).
+            $free = FreeItemLine::isFree($orderLine);
+            if (($productId <= 0 && !$free) || !isset($orderLine['paid_total'])) {
                 throw RefundException::validationFailed('This sale was recorded before refunds were supported and cannot be refunded from the TPV');
             }
 
@@ -1368,8 +1375,9 @@ class RefundService
                 'id_product_attribute' => (int) ($orderLine['id_product_attribute'] ?? 0),
                 'quantity' => $quantity,
                 'amount' => $amount,
-                'restock' => self::wantsRestock($line['restock'] ?? true),
-            ];
+                // A free item has no stock to go back to, whatever the browser asks (A6.2).
+                'restock' => !$free && self::wantsRestock($line['restock'] ?? true),
+            ] + ($free ? ['free_item' => true, 'name' => (string) ($orderLine['name'] ?? '')] : []);
         }
 
         return $planned;

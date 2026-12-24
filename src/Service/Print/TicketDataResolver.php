@@ -7,6 +7,7 @@ namespace VenPosTPV\Service\Print;
 use VenPosTPV\Service\Fiscal\Iban;
 use VenPosTPV\Service\Transfer\TransferPayments;
 use Doctrine\DBAL\Connection;
+use VenPosTPV\Service\Refund\FreeItemRefundVat;
 use VenPosTPV\Service\Sale\VatRate;
 use Doctrine\DBAL\Exception\TableNotFoundException;
 use VenPosTPV\Service\Fiscal\FiscalQr;
@@ -372,9 +373,10 @@ class TicketDataResolver
     /**
      * Credit note (abono) of a completed refund: the refunded lines and amounts,
      * the ticket it rectifies and how the money went back. VAT is the sale's VAT
-     * share applied to the refunded total. A refund without a ticket rectifies
-     * "Sin ticket", names its lines from the catalog and takes the VAT from the
-     * current catalog prices.
+     * share applied to the refunded total. A free item of a sale with several rates
+     * takes the rate of each refunded line instead (FreeItemRefundVat). A refund without
+     * a ticket rectifies "Sin ticket", names its lines from the catalog and takes the
+     * VAT from the current catalog prices.
      */
     public function resolveRefund(int $refundId): ?TicketData
     {
@@ -425,7 +427,9 @@ class TicketDataResolver
         $saleTax = (float) ($breakdown['tax'] ?? 0);
         $tax = $withoutTicket || $online
             ? round($catalogTax, 2)
-            : ($saleTotal > 0 ? round($total * $saleTax / $saleTotal, 2) : 0.0);
+            // The same VAT as the credit note's fiscal record (FiscalRecorder::recordCreditNote).
+            : (($saleId !== null ? FreeItemRefundVat::of($this->connection, $refundId, $saleId, $saleLines) : null)
+                ?? ($saleTotal > 0 ? round($total * $saleTax / $saleTotal, 2) : 0.0));
         $reference = isset($breakdown['reference']) && \is_string($breakdown['reference']) ? $breakdown['reference'] : '';
         if ($online) {
             $reference = (string) ($refund['source_reference'] ?? '');

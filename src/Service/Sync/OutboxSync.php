@@ -9,6 +9,7 @@ use Doctrine\DBAL\ParameterType;
 use Doctrine\DBAL\Exception\RetryableException;
 use Psr\Log\LoggerInterface;
 use VenPosTPV\Service\Checkout\Exception\CheckoutException;
+use VenPosTPV\Service\Checkout\FreeItemLine;
 use VenPosTPV\Service\Checkout\FreeItemSettingsStore;
 use VenPosTPV\Service\Checkout\PsOrderClient;
 use VenPosTPV\Service\PrestaShop\Exception\PsApiException;
@@ -16,6 +17,7 @@ use VenPosTPV\Service\Fiscal\Journal\JournalLocation;
 use VenPosTPV\Service\PrestaShop\PrestaShopApiClient;
 use VenPosTPV\Service\PrestaShop\PsJournalClient;
 use VenPosTPV\Service\Refund\Exception\RefundException;
+use VenPosTPV\Service\Refund\PsOrderLookupClient;
 use VenPosTPV\Service\Refund\PsRefundClient;
 use VenPosTPV\Service\Refund\PsRestockClient;
 
@@ -40,6 +42,10 @@ use VenPosTPV\Service\Refund\PsRestockClient;
  *   upload has none yet. The module replays a refund or restock by its request_id,
  *   so sending one again after an unknown outcome never refunds twice. Restocks of
  *   refunds without a ticket (type restock) belong to no sale and wait for nothing.
+ * - A refunded free item goes to the line PrestaShop's order really has for it, read
+ *   from the shop when the refund is sent (FreeItemOrderLines): a shop that does not
+ *   answer is a retry, a line that cannot be identified is an incident, and in both
+ *   cases no slip is sent.
  * - Customers created at the till (type customer, PRD C2) are uploaded through the
  *   webservice before the sales that use them: such a sale depends_on the
  *   customer's row and is not even claimed until that row is done, so a rejected
@@ -109,6 +115,7 @@ class OutboxSync
         private readonly ?PrestaShopApiClient $customerClient = null,
         private readonly ?FreeItemSettingsStore $freeItemSettings = null,
         private readonly ?PsJournalClient $journalClient = null,
+        private readonly ?PsOrderLookupClient $orderLookupClient = null,
     ) {
         $this->clock = $clock ?? static fn (): \DateTimeImmutable => new \DateTimeImmutable();
     }
@@ -522,6 +529,13 @@ class OutboxSync
             // Not reachable while the sale's own row is not done; kept safe anyway.
             return $this->retry($row, 'The sale of this refund is not in PrestaShop yet');
         }
+        try {
+            $lines = $this->resolveRefundedFreeItems((int) $row['order_id'], (int) $psOrderId, $payload['lines'] ?? null);
+        } catch (RefundException $e) {
+            return \in_array($e->getCode(), [404, 422], true) ? $this->incident($row, $e->getMessage()) : $this->retry($row, $e->getMessage());
+        } catch (\Throwable $e) {
+            return $this->retry($row, $e->getMessage());
+        }
         // The module request exactly as a refund always sent it (JSON storage turns 40.0 into 40).
         $payload = ['ps_order_id' => (int) $psOrderId] + $payload;
         $payload['lines'] = array_map(static fn (array $line): array => [
@@ -530,7 +544,7 @@ class OutboxSync
             'quantity' => (int) ($line['quantity'] ?? 0),
             'amount' => (float) ($line['amount'] ?? 0),
             'restock' => !empty($line['restock']),
-        ], \is_array($payload['lines'] ?? null) ? array_values(array_filter($payload['lines'], 'is_array')) : []);
+        ], $lines);
 
         try {
             $slip = $this->refundClient->createRefund($payload);
@@ -562,6 +576,54 @@ class OutboxSync
                 );
             }
         });
+    }
+
+    /**
+     * Gives each refunded free item the product and combination of its line in the
+     * PrestaShop order (docs/prd/articulo-libre.md, A6.3), read from the shop because
+     * the order keeps the generic products it was created with even when they were
+     * created again later. Other lines are returned as they are, without asking.
+     *
+     * @return list<array<string, mixed>>
+     *
+     * @throws RefundException 422 when a line cannot be identified, 502 when the shop does not answer
+     */
+    private function resolveRefundedFreeItems(int $orderId, int $psOrderId, mixed $lines): array
+    {
+        $lines = \is_array($lines) ? array_values(array_filter($lines, 'is_array')) : [];
+        if (array_filter($lines, FreeItemLine::isFree(...)) === []) {
+            return $lines;
+        }
+        if ($this->orderLookupClient === null) {
+            throw RefundException::psUnavailable('The PrestaShop order lookup client is not configured');
+        }
+
+        $orderLines = [];
+        foreach ($this->orderLookupClient->lookup(['id_order' => $psOrderId]) as $order) {
+            if ((int) ($order['id_order'] ?? 0) === $psOrderId && \is_array($order['lines'] ?? null)) {
+                $orderLines = $order['lines'];
+            }
+        }
+        $breakdown = json_decode((string) $this->connection->fetchOne('SELECT payment_breakdown FROM order_meta WHERE id = ?', [$orderId]), true);
+        $saleLines = \is_array($breakdown) && \is_array($breakdown['lines'] ?? null) ? array_values($breakdown['lines']) : [];
+        $resolved = FreeItemOrderLines::resolve($saleLines, $this->freeItemSettings()->loadPsProducts(), $orderLines);
+
+        foreach ($lines as $position => $line) {
+            if (!FreeItemLine::isFree($line)) {
+                continue;
+            }
+            $index = (int) ($line['line_index'] ?? -1);
+            if (!isset($resolved[$index])) {
+                throw RefundException::validationFailed(sprintf(
+                    'No se puede identificar el artículo libre «%s» en el pedido %d de PrestaShop: haz su abono desde el back office',
+                    (string) ($saleLines[$index]['name'] ?? ''),
+                    $psOrderId
+                ));
+            }
+            $lines[$position] = $resolved[$index] + $line;
+        }
+
+        return $lines;
     }
 
     /**

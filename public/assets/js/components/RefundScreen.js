@@ -208,10 +208,12 @@ const RefundScreen = {
                     sold,
                     refundable,
                     unitPaid: paid !== null && sold > 0 ? paid / sold : null,
-                    refundable_ok: Boolean(line.product_id) && paid !== null,
+                    // A free item has no product, and no stock to put back.
+                    free_item: line.free_item === true,
+                    refundable_ok: (Boolean(line.product_id) || line.free_item === true) && paid !== null,
                     checked: false,
                     refundQty: Math.max(1, refundable),
-                    restock: true,
+                    restock: line.free_item !== true,
                 };
             });
         }
@@ -250,7 +252,7 @@ const RefundScreen = {
             reasonCode.value = code;
             // A defective item normally must not go back on sale; the cashier can still tick it.
             const restock = code !== 'defective';
-            selectedLines.value.forEach((line) => { line.restock = restock; });
+            selectedLines.value.forEach((line) => { line.restock = restock && !line.free_item; });
             noTicketLines.value.forEach((line) => { line.restock = restock; });
         }
 
@@ -1168,7 +1170,7 @@ const RefundScreen = {
                                 <span class="tpv-step-value">{{ line.refundQty }}</span>
                                 <button class="tpv-step" aria-label="Añadir una unidad" :disabled="line.refundQty >= line.refundable" @click.stop="stepRefundQty(idx, 1)"><icon name="plus" :size="20" /></button>
                             </div>
-                            <button class="tpv-toggle" :class="{ 'is-on': line.restock }" role="switch" :aria-checked="line.restock ? 'true' : 'false'" @click.stop="line.restock = !line.restock" @keyup.stop>
+                            <button v-if="!line.free_item" class="tpv-toggle" :class="{ 'is-on': line.restock }" role="switch" :aria-checked="line.restock ? 'true' : 'false'" @click.stop="line.restock = !line.restock" @keyup.stop>
                                 <span class="tpv-check" :class="{ 'is-checked': line.restock }"><icon v-if="line.restock" name="check" :size="18" /></span>
                                 Reponer stock
                             </button>
