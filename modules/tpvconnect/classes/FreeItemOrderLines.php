@@ -312,9 +312,16 @@ class FreeItemOrderLines
      */
     public function releaseCart(): void
     {
-        if ($this->pricedCart !== null) {
-            $this->gateway->deleteCartPrices($this->pricedCart);
-            $this->pricedCart = null;
+        if ($this->pricedCart === null) {
+            return;
+        }
+        $idCart = $this->pricedCart;
+        $this->pricedCart = null;
+        try {
+            $this->gateway->deleteCartPrices($idCart);
+        } catch (Throwable $e) {
+            // Every caller runs this in a finally: throwing would hide an order that exists.
+            PrestaShopLogger::addLog(sprintf('TPV Connect: the free item price of cart %d stays until its end date (%s)', $idCart, get_class($e)), 2);
         }
     }
 }

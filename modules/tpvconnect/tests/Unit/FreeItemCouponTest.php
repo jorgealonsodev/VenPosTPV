@@ -261,6 +261,18 @@ final class FreeItemCouponTest extends TestCase
         self::assertStringContainsString('price', \PrestaShopLogger::$logs[0]['message']);
     }
 
+    public function test_releasing_a_cart_never_throws_so_every_caller_can_do_it_in_a_finally(): void
+    {
+        $lines = new \FreeItemOrderLines($this->gateway, \FreeItemCatalog::load());
+        $lines->repriceCart(9, [self::free()]);
+        $this->gateway->deleteFails = new \RuntimeException('database gone');
+
+        $lines->releaseCart();
+        $lines->releaseCart();
+
+        self::assertCount(1, \PrestaShopLogger::$logs);
+    }
+
     public function test_a_price_or_rate_other_than_the_quoted_one_is_refused_before_any_order(): void
     {
         $products = [self::free(['quantity' => 1, 'price' => 30.0]), self::free(['id_product_attribute' => 302, 'quantity' => 1, 'price' => 40.0])];

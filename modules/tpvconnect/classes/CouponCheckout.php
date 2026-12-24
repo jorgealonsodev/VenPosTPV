@@ -112,7 +112,7 @@ class CouponCheckout
         try {
             return $this->previewCart($data, $code);
         } finally {
-            $this->releaseCartPrices();
+            $this->freeLines?->releaseCart();
         }
     }
 
@@ -255,20 +255,10 @@ class CouponCheckout
             return $result;
         } finally {
             // Before the locks go: a waiting retry prices this same cart.
-            $this->releaseCartPrices();
+            $this->freeLines?->releaseCart();
             foreach (array_reverse($acquiredLocks) as $acquiredLock) {
                 $this->releaseLock($acquiredLock);
             }
-        }
-    }
-
-    /** Runs in a finally: a failure here must hide neither the answer nor the release of the locks. */
-    private function releaseCartPrices(): void
-    {
-        try {
-            $this->freeLines?->releaseCart();
-        } catch (Throwable $e) {
-            PrestaShopLogger::addLog(sprintf('TPV Connect: a free item cart price stays until its end date (%s)', get_class($e)), 2);
         }
     }
 

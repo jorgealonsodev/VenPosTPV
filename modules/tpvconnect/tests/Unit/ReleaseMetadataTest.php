@@ -220,16 +220,21 @@ class ReleaseMetadataTest extends TestCase
         self::assertSame($before, \Configuration::$values);
     }
 
-    public function test_0_10_0_upgrade_reports_a_product_it_could_not_take_out_of_its_categories(): void
+    public function test_0_10_0_upgrade_never_fails_because_prestashop_would_turn_the_module_off(): void
     {
         \Configuration::$values = [\FreeItemCatalog::CONFIG_KEY => json_encode(['21.00' => ['id_product' => 30, 'slots' => [1 => 301]]])];
         require_once dirname(__DIR__, 2) . '/upgrade/upgrade-0.10.0.php';
 
-        \Db::$failingTable = 'category_product';
-        try {
-            self::assertFalse(upgrade_module_0_10_0(new \Module()));
-        } finally {
-            \Db::$failingTable = null;
+        foreach (['category_product', 'search_index', 'specific_price'] as $table) {
+            \PrestaShopLogger::$logs = [];
+            \Db::$failingTable = $table;
+            try {
+                self::assertTrue(upgrade_module_0_10_0(new \Module()), $table);
+            } finally {
+                \Db::$failingTable = null;
+            }
+            self::assertCount(1, \PrestaShopLogger::$logs, $table);
+            self::assertStringContainsString('30', \PrestaShopLogger::$logs[0]['message']);
         }
     }
 
