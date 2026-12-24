@@ -434,6 +434,49 @@ final class OnlineRefundMySqlIntegrationTest extends TestCase
         $this->assertSame(4.69, $ticket->tax, 'VAT share of the catalog price (21 %)');
     }
 
+    /** @return array{0: float, 1: float} VAT in the fiscal record and on paper */
+    private function creditNoteVat(int $refundId): array
+    {
+        $recorded = round(-(float) $this->connection->fetchOne('SELECT tax_total FROM fiscal_record WHERE refund_id = ?', [$refundId]), 2);
+        $ticket = (new TicketDataResolver($this->connection, $this->createMock(TicketVerificationService::class), 'Tienda Test', 'Calle 1'))->resolveRefund($refundId);
+
+        return [$recorded, $ticket->tax];
+    }
+
+    public function testAnOnlineRefundRecordsTheRateOfEachProduct(): void
+    {
+        $this->connection->update('catalog_product', ['price_net' => 3.64], ['id' => self::SOCKS]);
+
+        // 27,00 at 21 % (4,69) and 10,00 at 10 % (0,91): all at 21 % it was 6,42.
+        $refund = $this->service()->processRefund(1, self::ORDER_ID, null, 'size');
+
+        $this->assertSame([5.6, 5.6], $this->creditNoteVat($refund['refund_id']));
+    }
+
+    public function testAnOnlineRefundOfAProductGoneFromTheCatalogIsAssumedAt21(): void
+    {
+        $this->connection->update('catalog_product', ['price_net' => 27.27], ['id' => self::SHIRT]);
+        $this->connection->delete('catalog_product', ['id' => self::SOCKS]);
+
+        // 27,00 at 10 % (2,45) and 10,00 at the assumed 21 % (1,74).
+        $refund = $this->service()->processRefund(1, self::ORDER_ID, null, 'size');
+
+        $this->assertFalse($refund['saga_error']);
+        $this->assertSame([4.19, 4.19], $this->creditNoteVat($refund['refund_id']));
+    }
+
+    public function testTheCombinationPricesGiveTheRateWhenItHasThem(): void
+    {
+        $this->connection->insert('catalog_combination', ['id' => 7, 'id_product' => self::SHIRT, 'price_ttc' => 33.0, 'price_net' => 30.0]);
+        try {
+            $refund = $this->service()->processRefund(1, self::ORDER_ID, [['line_index' => 0, 'quantity' => 1, 'restock' => true]], 'size');
+
+            $this->assertSame([2.45, 2.45], $this->creditNoteVat($refund['refund_id']));
+        } finally {
+            $this->connection->delete('catalog_combination', ['id' => 7, 'id_product' => self::SHIRT]);
+        }
+    }
+
     public function testCashReportCountsTheOnlineRefundApartWithoutMovingMoney(): void
     {
         $_SESSION = ['cash_session_id' => self::SESSION_ID];
