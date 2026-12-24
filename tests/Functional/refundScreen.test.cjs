@@ -17,7 +17,7 @@ function load(refundOrder, refundRetry = async () => ({ data: {} }), opened = []
     context.globalThis = context;
     vm.runInNewContext(`${source}\nglobalThis.__screen = RefundScreen;`, context, { filename: 'RefundScreen.js' });
     const emitted = [];
-    const state = context.__screen.setup({}, { emit: (...args) => emitted.push(args) });
+    const state = context.__screen.setup(extra.props || {}, { emit: (...args) => emitted.push(args) });
     return { state, emitted };
 }
 
@@ -459,7 +459,7 @@ const CHAQUETA = { id: 6, name: 'Chaqueta', price: 55, has_combinations: false }
 const CINTURON = { id: 7, name: 'Cinturón', price: 25, has_combinations: false };
 
 /** Loads the screen on a selected order in exchange mode, with a fake catalog and exchange API. */
-function loadExchange(order, exchangeOrder, extraApi = {}) {
+function loadExchange(order, exchangeOrder, extraApi = {}, extra = {}) {
     const opened = [];
     const loaded = load(async () => { throw new Error('a plain refund must not be sent'); }, undefined, opened, {
         api: {
@@ -468,6 +468,7 @@ function loadExchange(order, exchangeOrder, extraApi = {}) {
             exchangeOrder,
             ...extraApi,
         },
+        ...extra,
     });
     loaded.state.selectOrder(order);
     loaded.state.startExchange();
@@ -523,6 +524,87 @@ async function testExchangeFortyForFiftyFiveCollectsTheBalanceAndShowsBothDocume
     assert.match(t.emitted.at(-1)[1], /cobrar 15\.00 €/);
     assert.equal(t.state.selectedOrder.value, null, 'ready for the next customer');
     assert.equal(t.state.exchangeMode.value, false);
+}
+
+const FREE_ITEM = {
+    props: { freeItemSettings: { enabled: true, role: 'all', max_price: 1000, vat_rates: [21, 10], allowed: true } },
+    globals: { FreeItemModal: {} },
+};
+
+async function testFreeItemsAreNewItemsOfAnExchangeSentAsTheCheckoutDoes() {
+    const calls = [];
+    const t = loadExchange(PANTALON_ORDER, async (id, request) => { calls.push(request); return { data: { status: 'done', refund: {}, sale: {} } }; }, {}, FREE_ITEM);
+    t.state.toggleLine(0);
+    t.state.setReason('size');
+    assert.equal(t.state.freeItemAllowed(), true);
+    t.state.showFreeItem.value = true;
+    t.state.addFreeItem({ concept: 'Arreglo', price: 25, vatRate: 21, qty: 1 });
+    t.state.addFreeItem({ concept: 'Curso', price: 30, vatRate: 10, qty: 1 });
+    await t.state.pickProduct(CINTURON);
+    assert.equal(t.state.noTicketLines.value.length, 0);
+    assert.equal(t.state.exchangeNewTotal(), 80);
+    assert.equal(t.state.exchangeBalance(), 40);
+
+    t.state.setExchangePayment('card');
+    assert.equal(t.state.validationError(), '');
+    await t.state.confirmRefund();
+    assert.deepEqual(JSON.parse(JSON.stringify(calls[0].new_cart_data)), {
+        lines: [
+            { free_item: true, concept: 'Arreglo', name: 'Arreglo', product_id: 0, id_product_attribute: 0, qty: 1, price: 25, vat_rate: 21, discount: 0 },
+            { free_item: true, concept: 'Curso', name: 'Curso', product_id: 0, id_product_attribute: 0, qty: 1, price: 30, vat_rate: 10, discount: 0 },
+            { product_id: 7, id_product_attribute: 0, qty: 1, price: 25, name: 'Cinturón' },
+        ],
+        total: 80,
+    });
+}
+
+async function testTwoFreeLinesOfAnExchangeNeverCollide() {
+    const t = loadExchange(PANTALON_ORDER, async () => ({ data: {} }), {}, FREE_ITEM);
+    const same = { concept: 'Arreglo', price: 10, vatRate: 21, qty: 1 };
+    t.state.addFreeItem(same);
+    t.state.addFreeItem(same);
+    await t.state.pickProduct(CINTURON);
+    await t.state.pickProduct(CINTURON);
+    const lines = t.state.exchangeLines.value;
+    assert.deepEqual([...lines.map((l) => l.quantity)], [1, 1, 2], 'free lines are never merged, catalog ones still are');
+    assert.equal(new Set(lines.map((l) => l.key)).size, 3, 'each line has its own key');
+    assert.ok(lines.every((l) => l.key));
+
+    t.state.stepNoTicketQty(1, 1);
+    assert.deepEqual([...lines.map((l) => l.quantity)], [1, 2, 2]);
+    assert.equal(t.state.exchangeNewTotal(), 80);
+    const kept = lines[1].key;
+    t.state.removeNoTicketLine(0);
+    assert.equal(t.state.exchangeLines.value[0].key, kept);
+    assert.equal(t.state.exchangeNewTotal(), 70);
+    t.state.updateNoTicketQty(0, 5000);
+    assert.equal(t.state.exchangeLines.value[0].quantity, 999, 'the most the server takes for a free item');
+
+    const source = fs.readFileSync(path.resolve(__dirname, '../../public/assets/js/components/RefundScreen.js'), 'utf8');
+    assert.match(source, /in exchangeLines" :key="line\.key"/);
+}
+
+async function testTheFreeItemButtonOfAnExchangeFollowsTheSaleScreen() {
+    const allowed = (extra) => loadExchange(PANTALON_ORDER, async () => ({ data: {} }), {}, extra).state.freeItemAllowed();
+    assert.equal(allowed(FREE_ITEM), true);
+    assert.equal(allowed({ ...FREE_ITEM, props: { freeItemSettings: null } }), false, 'not allowed, switched off or not loaded');
+    assert.equal(allowed({ ...FREE_ITEM, globals: {} }), false, 'without FreeItemModal.js the exchange still works');
+
+    const t = loadExchange(PANTALON_ORDER, async () => ({ data: {} }), {}, FREE_ITEM);
+    t.state.showFreeItem.value = true;
+    t.state.cancelExchange();
+    assert.equal(t.state.showFreeItem.value, false, 'the window closes with the exchange');
+
+    const read = (file) => fs.readFileSync(path.resolve(__dirname, '../../public/assets/js/components/' + file), 'utf8');
+    assert.match(read('SaleScreen.js'), /<refund-screen [^>]*:free-item-settings="freeItemAllowed \? freeItemSettings : null"/);
+    const source = read('RefundScreen.js');
+    assert.match(source, /v-if="freeItemAllowed\(\)" @click="showFreeItem = true"/);
+    assert.match(source, /<free-item-modal v-if="exchangeMode && showFreeItem && freeItemAllowed\(\)" :settings="freeItemSettings" :receive="addFreeItem" @close="showFreeItem = false" \/>/);
+
+    const template = fs.readFileSync(path.resolve(__dirname, '../../templates/pos.html.twig'), 'utf8');
+    for (const file of ['FreeItemModal', 'SaleScreen', 'RefundScreen']) {
+        assert.match(template, new RegExp(file + '\\.js\\?v=20261224-free-item-exchange-v1"'), file + ': the tills load the new file');
+    }
 }
 
 async function testExchangeFiftyFiveForFortyRefundsTheDifferenceByTheOriginalCard() {
@@ -980,6 +1062,9 @@ async function testTicketListNamesASaleNotUploadedYetByItsTicketCode() {
     await testExchangeApiCallsAreNeverQueuedOffline();
     await testExchangeFortyForFiftyFiveCollectsTheBalanceAndShowsBothDocuments();
     await testExchangeFiftyFiveForFortyRefundsTheDifferenceByTheOriginalCard();
+    await testFreeItemsAreNewItemsOfAnExchangeSentAsTheCheckoutDoes();
+    await testTwoFreeLinesOfAnExchangeNeverCollide();
+    await testTheFreeItemButtonOfAnExchangeFollowsTheSaleScreen();
     await testMixedBalanceSendsTheCashPart();
     await testFailedNewSaleKeepsTheCreditOpenAndTheExchangeCanBeRetried();
     await testOrderWithAnOpenExchangeOffersOnlyItsRetry();

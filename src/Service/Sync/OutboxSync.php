@@ -101,6 +101,25 @@ class OutboxSync
     /** Minutes a journal row waits when the module has no journal endpoint (S9). */
     public const JOURNAL_UNAVAILABLE_MINUTES = 60;
 
+    /** last_error of a sale whose free items have no generic PrestaShop product yet (articulo-libre.md, A5.3). */
+    private const FREE_ITEM_NOT_SET_UP = 'Falta configurar el artículo libre en PrestaShop';
+
+    /**
+     * last_error of a sale whose generic products the shop refused. It also marks, until
+     * the next answer of the shop, that they are being set up again: a second refusal
+     * is not repaired by the setup.
+     */
+    private const FREE_ITEM_REFUSED = 'La tienda no reconoce los productos del artículo libre: se vuelven a preparar solos y la venta se sube después. Si no avanza, mira el motivo en Ajustes → Acerca de.';
+
+    private const GENERIC_PRODUCT_DELETED = 'Product not found';
+
+    /** What the module answers for a free line whose generic product or slot is not the shop's. */
+    private const GENERIC_PRODUCT_ERRORS = [
+        self::GENERIC_PRODUCT_DELETED,
+        'Not a slot of the generic product of this VAT rate',
+        'No generic free item product for this VAT rate',
+    ];
+
     /** @var \Closure(): \DateTimeImmutable */
     private readonly \Closure $clock;
 
@@ -345,24 +364,30 @@ class OutboxSync
             $payload['id_customer'] = (int) $psCustomerId;
         }
 
+        $alreadyRefused = ($row['last_error'] ?? null) === self::FREE_ITEM_REFUSED;
         $products = $this->resolveFreeItems($payload['products'] ?? []);
         if ($products === null) {
             // The generic PrestaShop products of free items are not set up yet
             // (docs/prd/articulo-libre.md, A5.3): wait, this is not an incident.
-            return $this->retry($row, 'Falta configurar el artículo libre en PrestaShop');
+            return $this->retry($row, $alreadyRefused ? self::FREE_ITEM_REFUSED : self::FREE_ITEM_NOT_SET_UP);
         }
         $payload['products'] = $products;
 
         try {
             $order = $this->client->createReferencedOrder($payload);
         } catch (CheckoutException $e) {
-            if ($e->getCode() === 422 && $this->genericProductMissing($e->getMessage(), $products)) {
-                // The generic product was deleted in PrestaShop after the setup: forget its
-                // ids so the «free-item-products» provisioning step creates it again, and wait.
-                $this->logger?->warning('Free item generic product missing in PrestaShop, setting it up again: {error}', ['error' => $e->getMessage()]);
+            $refusal = $e->getCode() === 422 ? $this->genericProductRefusal($e->getMessage(), $products) : null;
+            if ($refusal !== null) {
+                if ($alreadyRefused) {
+                    return $this->incident($row, 'La tienda sigue rechazando los productos del artículo libre después de volver a prepararlos. Comprueba el módulo TPV Connect en PrestaShop y reintenta la subida. ' . $e->getMessage());
+                }
+                // The generic product was deleted in PrestaShop after the setup, or the shop
+                // has other ids for it: forget them so the «free-item-products» provisioning
+                // step sets it up again, and wait.
+                $this->logger?->warning('Free item generic product refused by PrestaShop, setting it up again: {error}', ['error' => $e->getMessage()]);
                 $this->freeItemSettings()->forgetPsProducts();
 
-                return $this->retry($row, 'Falta configurar el artículo libre en PrestaShop');
+                return $this->retry($row, $refusal === self::GENERIC_PRODUCT_DELETED ? self::FREE_ITEM_NOT_SET_UP : self::FREE_ITEM_REFUSED);
             }
 
             return $e->getCode() === 422 ? $this->incident($row, $e->getMessage()) : $this->retry($row, $e->getMessage());
@@ -376,23 +401,24 @@ class OutboxSync
     }
 
     /**
-     * True when PrestaShop answered «Product not found» for a free item line, whose
-     * product is the generic one of the setup.
+     * The GENERIC_PRODUCT_ERRORS answer of PrestaShop for a free item line, whose
+     * product is the generic one of the setup; null when it is about anything else.
      *
      * @param mixed $products the products sent, free lines already resolved
      */
-    private function genericProductMissing(string $error, mixed $products): bool
+    private function genericProductRefusal(string $error, mixed $products): ?string
     {
-        if (!\is_array($products) || preg_match_all('/"products\.(\d+)\.id_product":"Product not found"/', $error, $matches) < 1) {
-            return false;
+        $pattern = sprintf('/"products\.(\d+)\.(?:id_product|id_product_attribute|vat_rate)":"(%s)"/', implode('|', self::GENERIC_PRODUCT_ERRORS));
+        if (!\is_array($products) || preg_match_all($pattern, $error, $matches, \PREG_SET_ORDER) < 1) {
+            return null;
         }
-        foreach ($matches[1] as $index) {
-            if ((($products[(int) $index] ?? null)['free_item'] ?? false) === true) {
-                return true;
+        foreach ($matches as [, $index, $answer]) {
+            if (FreeItemLine::isFree($products[(int) $index] ?? null)) {
+                return $answer;
             }
         }
 
-        return false;
+        return null;
     }
 
     private function freeItemSettings(): FreeItemSettingsStore

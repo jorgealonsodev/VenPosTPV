@@ -399,7 +399,7 @@ const SaleScreen = {
             <labels-screen @back="showLabels = false" @notify="handleRefundNotify" />
         </div>
         <div v-else-if="showRefund" style="width:100%; height:100%;">
-            <refund-screen :cashier-name="cashierName" @back="handleRefundBack" @notify="handleRefundNotify" />
+            <refund-screen :cashier-name="cashierName" :free-item-settings="freeItemAllowed ? freeItemSettings : null" @back="handleRefundBack" @notify="handleRefundNotify" />
         </div>
         <div v-else style="width:100%; height:100%; display:flex; flex-direction:column; overflow:hidden; background:var(--bg);">
             <!-- Header -->
