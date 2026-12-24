@@ -20,7 +20,7 @@ Out: stock, barcode, labels (no catalog product); 20 lines per rate; category st
 ## Tasks
 - [x] T1 S1 — delegated; 5e01171, 770e393, merged in 20884ef, deployed 2026-12-24 12:06; refunded by the shop the same day
 - [ ] T2 S4, S5, S7 — delegated, c341ef5 on feat/free-item-settings, verification in progress
-- [ ] T3 S3, S6 + review notes of L10 — delegated, worktree free-item-exchange, in progress
+- [ ] T3 S3, S6 + review notes of L10 — delegated, merged with T2 in d28e88d on feat/free-item-exchange, verification in progress
 - [ ] T4 S8, S9 — after T1 (shares CheckoutService.php and the module)
 - [ ] T5 S10 — delegated, worktree credit-note-vat, in progress
 
@@ -37,3 +37,4 @@ Out: stock, barcode, labels (no catalog product); 20 lines per rate; category st
 - L10 (2026-12-24) Native review of T1 (0b607bb..20884ef, user chose to review; risk, resilience, reliability): approved and acknowledged. Two non-blocking notes go to T3 as tests: recreated generic products with a discounted free line (FreeItemOrderLines), and the container wiring of the OutboxSync order lookup client.
 - L11 (2026-12-24) T2 committed as c341ef5 (full suite 2329 tests, 0 failures); independent check with a browser in progress. T3 and T5 start in parallel in their own worktrees.
 - L12 (2026-12-24) User: «me dice que si le dejo devolver». First free item refund in production accepted by the TPV; its slip in PrestaShop was not checked.
+- L13 (2026-12-24) T3 written (full suite 2332 tests, 0 failures) and merged with T2 on feat/free-item-exchange (71 JS files pass); both are verified and deployed together because T3 needs the T2 setup changes.
