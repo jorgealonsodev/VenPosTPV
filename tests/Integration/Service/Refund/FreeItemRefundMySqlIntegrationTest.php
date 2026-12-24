@@ -97,6 +97,8 @@ final class FreeItemRefundMySqlIntegrationTest extends TestCase
             $c->executeStatement('DELETE FROM fiscal_record WHERE number = ?', [(string) $order['reference']]);
             $c->executeStatement('DELETE FROM exchange WHERE order_id = ?', [(int) $order['id']]);
         }
+        // The chain head follows the records left, so later tests find a whole chain.
+        $c->executeStatement('UPDATE fiscal_chain SET last_record_id = (SELECT MAX(id) FROM fiscal_record), last_hash = (SELECT hash FROM fiscal_record ORDER BY id DESC LIMIT 1) WHERE id = 1');
         $c->executeStatement('DELETE FROM refund_line WHERE refund_id IN (SELECT id FROM refund WHERE session_id = ?)', [self::SESSION_ID]);
         $c->executeStatement('DELETE FROM refund WHERE session_id = ?', [self::SESSION_ID]);
         $c->executeStatement('DELETE FROM credit_note_sequence');
