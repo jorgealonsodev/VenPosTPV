@@ -11,7 +11,7 @@ use Psr\Log\NullLogger;
 use VenPosTPV\Service\Fiscal\Journal\FiscalJournalBehindException;
 use VenPosTPV\Service\Fiscal\Journal\FiscalJournalGuard;
 use VenPosTPV\Service\Fiscal\Journal\FiscalJournalIntents;
-use VenPosTPV\Service\Refund\FreeItemRefundVat;
+use VenPosTPV\Service\Refund\CreditNoteVat;
 
 /**
  * Writes the fiscal record of every issued ticket (F2, simplified invoice), credit
@@ -36,9 +36,6 @@ class FiscalRecorder
      * Peninsular time; a shop in the Canary Islands would pass Atlantic/Canary.
      */
     public const TIME_ZONE = 'Europe/Madrid';
-
-    /** Used when the original sale's VAT is unknown (refunds without a ticket, online orders). */
-    private const ASSUMED_TAX_RATE = 0.21;
 
     public function __construct(
         private readonly Connection $connection,
@@ -76,24 +73,21 @@ class FiscalRecorder
 
         $total = round((float) $refund['total'], 2);
         $rectified = $refund['source_reference'] !== null ? (string) $refund['source_reference'] : null;
-        $taxRate = null;
         $tax = null;
         if ($refund['order_id'] !== null) {
-            $sale = $this->connection->fetchAssociative('SELECT reference, payment_breakdown FROM order_meta WHERE id = ?', [(int) $refund['order_id']]);
+            $sale = $this->connection->fetchAssociative('SELECT reference, ps_order_id, payment_breakdown FROM order_meta WHERE id = ?', [(int) $refund['order_id']]);
             if ($sale !== false) {
                 $breakdown = json_decode((string) $sale['payment_breakdown'], true);
                 $rectified = $sale['reference'] !== null ? (string) $sale['reference'] : (\is_array($breakdown) ? (string) ($breakdown['reference'] ?? '') : null);
                 $saleTotal = \is_array($breakdown) ? (float) ($breakdown['total'] ?? 0) : 0.0;
                 $saleTax = \is_array($breakdown) ? (float) ($breakdown['tax'] ?? 0) : 0.0;
                 if ($saleTotal > 0 && $saleTax >= 0) {
-                    $taxRate = $saleTax / $saleTotal;
-                }
-                if (\is_array($breakdown) && \is_array($breakdown['lines'] ?? null)) {
-                    $tax = FreeItemRefundVat::of($this->connection, $refundId, (int) $refund['order_id'], array_values($breakdown['lines']));
+                    $psOrderId = $sale['ps_order_id'] !== null ? (int) $sale['ps_order_id'] : null;
+                    $tax = CreditNoteVat::of($this->connection, $refundId, (int) $refund['order_id'], $psOrderId, $total, $saleTotal, $saleTax);
                 }
             }
         }
-        $tax ??= $taxRate !== null ? $total * $taxRate : $total * self::ASSUMED_TAX_RATE / (1 + self::ASSUMED_TAX_RATE);
+        $tax ??= CreditNoteVat::withoutSale($this->connection, $refundId, $total);
 
         $this->append([
             'invoice_type' => self::CREDIT_NOTE,

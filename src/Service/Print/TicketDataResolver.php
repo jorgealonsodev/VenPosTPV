@@ -7,7 +7,7 @@ namespace VenPosTPV\Service\Print;
 use VenPosTPV\Service\Fiscal\Iban;
 use VenPosTPV\Service\Transfer\TransferPayments;
 use Doctrine\DBAL\Connection;
-use VenPosTPV\Service\Refund\FreeItemRefundVat;
+use VenPosTPV\Service\Refund\CreditNoteVat;
 use VenPosTPV\Service\Sale\VatRate;
 use Doctrine\DBAL\Exception\TableNotFoundException;
 use VenPosTPV\Service\Fiscal\FiscalQr;
@@ -372,11 +372,12 @@ class TicketDataResolver
 
     /**
      * Credit note (abono) of a completed refund: the refunded lines and amounts,
-     * the ticket it rectifies and how the money went back. VAT is the sale's VAT
-     * share applied to the refunded total. A free item of a sale with several rates
-     * takes the rate of each refunded line instead (FreeItemRefundVat). A refund without
-     * a ticket rectifies "Sin ticket", names its lines from the catalog and takes the
-     * VAT from the current catalog prices.
+     * the ticket it rectifies and how the money went back. VAT is the one its fiscal
+     * record was issued with, never recalculated, so a reprint repeats the original.
+     * Only a credit note without a record (older than them) has it calculated here: the
+     * sale's VAT share of the refunded total or, without a sale in the TPV, the
+     * catalog rate of each line (CreditNoteVat::withoutSale). A refund without a ticket
+     * rectifies "Sin ticket" and names its lines from the catalog.
      */
     public function resolveRefund(int $refundId): ?TicketData
     {
@@ -390,7 +391,7 @@ class TicketDataResolver
         $saleId = isset($refund['order_id']) ? (int) $refund['order_id'] : null;
         $withoutTicket = $refund['ps_order_id'] === null && $saleId === null;
         // An online order has no order_meta: its reference, date and line names were
-        // stored with the refund, and the VAT comes from the catalog like without ticket.
+        // stored with the refund.
         $online = !empty($refund['online']);
         $order = $withoutTicket || $online ? false : ($saleId !== null
             ? $this->connection->fetchAssociative('SELECT payment_breakdown, created_at FROM order_meta WHERE id = ?', [$saleId])
@@ -400,13 +401,11 @@ class TicketDataResolver
         $saleLines = \is_array($breakdown['lines'] ?? null) ? array_values($breakdown['lines']) : [];
 
         $lines = [];
-        $catalogTax = 0.0;
         foreach ($this->connection->fetchAllAssociative('SELECT * FROM refund_line WHERE refund_id = ? ORDER BY id', [$refundId]) as $line) {
             $quantity = max(1, (int) $line['quantity']);
             $amount = round((float) $line['amount'], 2);
             if ($withoutTicket || $online) {
-                [$name, $taxShare] = $this->catalogLine((int) $line['product_id'], (int) $line['id_product_attribute']);
-                $catalogTax += $amount * $taxShare;
+                $name = $this->catalogName((int) $line['product_id'], (int) $line['id_product_attribute']);
                 if ($online && isset($line['name']) && \is_string($line['name']) && $line['name'] !== '') {
                     $name = $line['name'];
                 }
@@ -425,11 +424,9 @@ class TicketDataResolver
         $total = round((float) $refund['total'], 2);
         $saleTotal = (float) ($breakdown['total'] ?? 0);
         $saleTax = (float) ($breakdown['tax'] ?? 0);
-        $tax = $withoutTicket || $online
-            ? round($catalogTax, 2)
-            // The same VAT as the credit note's fiscal record (FiscalRecorder::recordCreditNote).
-            : (($saleId !== null ? FreeItemRefundVat::of($this->connection, $refundId, $saleId, $saleLines) : null)
-                ?? ($saleTotal > 0 ? round($total * $saleTax / $saleTotal, 2) : 0.0));
+        $tax = $this->recordedCreditNoteVat($refundId) ?? ($withoutTicket || $online
+            ? CreditNoteVat::withoutSale($this->connection, $refundId, $total)
+            : ($saleTotal > 0 ? round($total * $saleTax / $saleTotal, 2) : 0.0));
         $reference = isset($breakdown['reference']) && \is_string($breakdown['reference']) ? $breakdown['reference'] : '';
         if ($online) {
             $reference = (string) ($refund['source_reference'] ?? '');
@@ -495,6 +492,19 @@ class TicketDataResolver
         );
     }
 
+    /** The VAT of a credit note's fiscal record (stored negative); null without one. */
+    private function recordedCreditNoteVat(int $refundId): ?float
+    {
+        try {
+            $tax = $this->connection->fetchOne('SELECT tax_total FROM fiscal_record WHERE refund_id = ?', [$refundId]);
+        } catch (TableNotFoundException) {
+            // Code deployed before Version00000042.
+            return null;
+        }
+
+        return is_numeric($tax) ? round(-(float) $tax, 2) + 0.0 : null;
+    }
+
     /** @param array<string, mixed> $refund */
     private function noTicketMethod(array $refund): string
     {
@@ -505,18 +515,11 @@ class TicketDataResolver
         return (float) $refund['card_amount'] > 0 ? 'card' : 'cash';
     }
 
-    /**
-     * Name of a refunded product as the catalog shows it ("Camisa (Talla: M)") and
-     * the VAT share of its current tax-included price (0 when the catalog lacks it).
-     *
-     * @return array{0: string, 1: float}
-     */
-    private function catalogLine(int $productId, int $attributeId): array
+    /** Name of a refunded product as the catalog shows it ("Camisa (Talla: M)"). */
+    private function catalogName(int $productId, int $attributeId): string
     {
-        $product = $this->connection->fetchAssociative('SELECT name, price_ttc, price_net FROM catalog_product WHERE id = ?', [$productId]);
-        $name = $product !== false && \is_string($product['name']) && $product['name'] !== '' ? $product['name'] : 'Producto';
-        $ttc = $product !== false ? $product['price_ttc'] : null;
-        $net = $product !== false ? $product['price_net'] : null;
+        $name = $this->connection->fetchOne('SELECT name FROM catalog_product WHERE id = ?', [$productId]);
+        $name = \is_string($name) && $name !== '' ? $name : 'Producto';
 
         if ($attributeId > 0) {
             $attributes = $this->connection->fetchAllAssociative(
@@ -526,15 +529,9 @@ class TicketDataResolver
             if ($attributes !== []) {
                 $name .= ' (' . implode(' / ', array_map(static fn (array $a): string => $a['group_name'] . ': ' . $a['attribute_name'], $attributes)) . ')';
             }
-            $combination = $this->connection->fetchAssociative('SELECT price_ttc, price_net FROM catalog_combination WHERE id = ? AND id_product = ?', [$attributeId, $productId]);
-            if ($combination !== false && is_numeric($combination['price_ttc']) && is_numeric($combination['price_net'])) {
-                [$ttc, $net] = [$combination['price_ttc'], $combination['price_net']];
-            }
         }
 
-        $taxShare = is_numeric($ttc) && is_numeric($net) && (float) $ttc > 0 ? max(0.0, 1 - (float) $net / (float) $ttc) : 0.0;
-
-        return [$name, $taxShare];
+        return $name;
     }
 
     /**
