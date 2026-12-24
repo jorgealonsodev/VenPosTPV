@@ -41,10 +41,10 @@ function environment({ parkedTicketCreate = (payload) => Promise.resolve({ data:
 
 const SETTINGS = { enabled: true, role: 'all', max_price: 1000, vat_rates: [21, 10], allowed: true };
 
-function modal(context, settings = SETTINGS) {
+function modal(context, settings = SETTINGS, props = {}) {
     vm.runInNewContext(fs.readFileSync(path.join(ROOT, 'components/FreeItemModal.js'), 'utf8') + '\nglobalThis.__c = FreeItemModal;', context, { filename: 'FreeItemModal.js' });
     const emitted = [];
-    const state = context.__c.setup({ settings }, { emit: (...args) => emitted.push(args) });
+    const state = context.__c.setup({ settings, ...props }, { emit: (...args) => emitted.push(args) });
     return { state, emitted };
 }
 
@@ -168,6 +168,20 @@ function testModalAddsTheNormalizedLineAndCloses() {
     assert.deepEqual(emitted.at(-1), ['close']);
 }
 
+function testModalGivesTheLineToACallerThatReceivesItAndLeavesTheCartAlone() {
+    const { context, useCart } = environment();
+    const received = [];
+    const { state, emitted } = modal(context, SETTINGS, { receive: (line) => received.push(line) });
+    state.concept.value = ' Arreglo  bajo ';
+    state.price.value = '12,5';
+    state.qty.value = '2';
+    state.add();
+
+    assert.deepEqual(JSON.parse(JSON.stringify(received)), [{ concept: 'Arreglo bajo', price: 12.5, vatRate: 21, qty: 2 }]);
+    assert.equal(useCart.cart.lines.length, 0, 'an exchange never touches the sale on screen');
+    assert.deepEqual(emitted.at(-1), ['close']);
+}
+
 function testModalKeypadTypesIntoTheActiveField() {
     const { context } = environment();
     const { state } = modal(context);
@@ -228,10 +242,11 @@ async function main() {
     await testParkAndRestoreKeepTheFreeLine();
     testModalRejectsWhatTheServerRejects();
     testModalAddsTheNormalizedLineAndCloses();
+    testModalGivesTheLineToACallerThatReceivesItAndLeavesTheCartAlone();
     testModalKeypadTypesIntoTheActiveField();
     testModalHonoursTheConfiguredMaximum();
     await testPaymentRefusesACouponWithAFreeItem();
-    console.log('freeItem functional harness: 9 passed');
+    console.log('freeItem functional harness: 10 passed');
 }
 
 main().catch((error) => {

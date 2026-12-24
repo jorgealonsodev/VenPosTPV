@@ -6,6 +6,8 @@
  *
  * props.settings: GET /api/checkout/free-item-settings data
  * ({ enabled, role, max_price, vat_rates, allowed }).
+ * props.receive: optional function that takes the line ({ concept, price, vatRate,
+ * qty }) instead of the sale cart, for the new items of an exchange (RefundScreen).
  */
 const FreeItemModal = (function () {
     /** PrestaShop refuses these in a product name. */
@@ -77,7 +79,7 @@ const FreeItemModal = (function () {
     }
 
     return {
-        props: ['settings'],
+        props: ['settings', 'receive'],
         emits: ['close'],
         setup(props, { emit }) {
             const settings = props.settings || {};
@@ -145,7 +147,12 @@ const FreeItemModal = (function () {
                     return;
                 }
                 error.value = '';
-                useCart.addFree({ concept: result.concept, price: result.price, vatRate: Number(vatRate.value), qty: result.qty });
+                const line = { concept: result.concept, price: result.price, vatRate: Number(vatRate.value), qty: result.qty };
+                if (typeof props.receive === 'function') {
+                    props.receive(line);
+                } else {
+                    useCart.addFree(line);
+                }
                 emit('close');
             }
 

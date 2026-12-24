@@ -125,6 +125,39 @@ final class SalesReportDetailMySqlIntegrationTest extends TestCase
         $this->assertSame(95.0, $data['totals']['net_amount']);
     }
 
+    /**
+     * The names compare as MySQL groups them (utf8mb4_unicode_ci): capitals, accents
+     * and spaces at the end do not make another free item. Catalog rows go by product.
+     */
+    public function testAFreeItemWrittenWithOtherCapitalsOrAccentsIsOneRowWithItsRefunds(): void
+    {
+        $this->fixture->addSale(SalesReportFixture::EXTRA_SALE, '2026-03-10 12:00:00', [
+            [[null, 'Arreglo', 5.0], 1, 5.0],
+            [[null, 'Cuota socio', 30.0], 1, 30.0],
+        ]);
+        $this->fixture->addSale(SalesReportFixture::EXTRA_SALE + 1, '2026-03-10 12:30:00', [[[null, 'arreglo', 7.0], 2, 14.0]]);
+        foreach (['arreglo' => 7.0, 'ARREGLÓ' => 5.0, 'Bañador' => 3.0, 'banador' => 2.0] as $name => $amount) {
+            $this->fixture->addRefundWithoutTicket('rpt955-free-' . md5($name), '2026-03-10 13:00:00', SalesReportFixture::TILL_A, SalesReportFixture::SESSION_1,
+                SalesReportFixture::ANA, [0, $name, $amount], $amount);
+        }
+
+        foreach (['combination', 'product'] as $group) {
+            $data = $this->report('products', '2026-03-10', '2026-03-10', ['group' => $group])['data'];
+            $free = array_values(array_filter($data['rows'], static fn (array $row): bool => $row['free_item']));
+            $this->assertSame(
+                [
+                    ['Cuota socio', 1, 0, 1, 30.0, 0.0, 30.0],
+                    ['arreglo', 3, 2, 1, 19.0, 12.0, 7.0],
+                    ['Bañador', 0, 2, -2, 0.0, 5.0, -5.0],
+                ],
+                $this->pick($free, 'name', 'units_sold', 'units_refunded', 'units_net', 'sales_amount', 'refunds_amount', 'net_amount')
+            );
+            $catalog = array_values(array_filter($data['rows'], static fn (array $row): bool => !$row['free_item']));
+            $this->assertSame([['Camiseta', 50.0], ['Bañador', 36.0], ['Gorro', 20.0]], $this->pick($catalog, 'name', 'net_amount'), 'the catalog Bañador keeps its own row');
+            $this->assertSame(138.0, $data['totals']['net_amount']);
+        }
+    }
+
     public function testProductsGroupFreeItemsByNameAndMayGroupCombinationsByProduct(): void
     {
         $this->fixture->addSale(SalesReportFixture::EXTRA_SALE, '2026-03-10 12:00:00', [

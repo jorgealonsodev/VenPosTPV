@@ -187,7 +187,7 @@ class SalesReportService
 
     /**
      * One row per product and combination (or per product), free items grouped by
-     * name; sold units and amounts from sale_line, refunded ones from refund_line.
+     * name whatever its capitals and accents (freeItemKey); sold units and amounts from sale_line, refunded ones from refund_line.
      * Pages of 50 rows by offset cursor; the totals are of every row.
      *
      * @return array{data: array<string, mixed>, approximate_amount: float, missing_lines: int}
@@ -199,16 +199,16 @@ class SalesReportService
         // The name and reference of the most recent line: a renamed product shows the last one.
         $latest = static fn (string $column): string => "SUBSTRING_INDEX(GROUP_CONCAT(COALESCE(l.$column, '') ORDER BY l.sold_at DESC, l.id DESC SEPARATOR '\n'), '\n', 1)";
         $sql = 'SELECT l.product_id, ' . ($byProduct ? '0' : 'l.id_product_attribute') . ' AS attribute,
-                       CASE WHEN l.product_id IS NULL THEN l.name END AS free_name,
+                       CASE WHEN l.product_id IS NULL THEN ' . self::freeItemKey('l.name') . ' END AS free_key,
                        ' . $latest('name') . ' AS name, ' . $latest('reference') . ' AS reference,
                        SUM(l.quantity) AS units, SUM(l.paid_amount) AS paid
                 FROM sale_line l WHERE ' . $lineWhere . '
-                GROUP BY l.product_id, ' . ($byProduct ? '' : 'l.id_product_attribute, ') . 'free_name';
+                GROUP BY l.product_id, ' . ($byProduct ? '' : 'l.id_product_attribute, ') . 'free_key';
 
         $rows = [];
         foreach ($this->connection->fetchAllAssociative($sql, $lineParams) as $line) {
             $free = $line['product_id'] === null;
-            $key = $free ? 'free:' . $line['free_name'] : $line['product_id'] . ':' . $line['attribute'];
+            $key = $free ? 'free:' . $line['free_key'] : $line['product_id'] . ':' . $line['attribute'];
             $rows[$key] = $this->productRow($free ? null : (int) $line['product_id'], $free || $byProduct ? null : (int) $line['attribute'],
                 $line['reference'] === '' ? null : (string) $line['reference'], (string) $line['name']);
             $rows[$key]['units_sold'] = (int) $line['units'];
@@ -218,7 +218,7 @@ class SalesReportService
         foreach ($this->refundLines($filter) as $refund) {
             $free = $refund['product_id'] === null;
             $attribute = $byProduct ? 0 : $refund['id_product_attribute'];
-            $key = $free ? 'free:' . $refund['name'] : $refund['product_id'] . ':' . $attribute;
+            $key = $free ? 'free:' . $refund['free_key'] : $refund['product_id'] . ':' . $attribute;
             $rows[$key] ??= $this->productRow($refund['product_id'], $free || $byProduct ? null : $attribute, $refund['reference'], $refund['name']);
             $rows[$key]['units_refunded'] += $refund['quantity'];
             $rows[$key]['refunds_amount'] += $refund['amount'];
@@ -251,6 +251,17 @@ class SalesReportService
         return [
             'data' => $this->range($filter) + ['view' => 'sold', 'sort' => $filter->sort, 'group' => $filter->group, 'rows' => $page, 'totals' => $totals, 'page' => $info],
         ] + $this->quality($filter);
+    }
+
+    /**
+     * SQL of the key a free item is grouped by, the same for its sales and refunds: its
+     * name as MySQL compares it in utf8mb4_unicode_ci, the collation of sale_line, so
+     * «Arreglo», «arreglo» and «Arregló» are one row. The collation is explicit because
+     * refund_line has the default one of the database.
+     */
+    private static function freeItemKey(string $name): string
+    {
+        return 'MD5(WEIGHT_STRING(RTRIM(CONVERT(' . $name . ' USING utf8mb4)) COLLATE utf8mb4_unicode_ci))';
     }
 
     /**
@@ -464,13 +475,14 @@ class SalesReportService
      * reference, category and VAT rate of the sale line it returns or, without one
      * (refund without ticket, or a sale without lines), of the current catalog.
      *
-     * @return list<array{product_id: ?int, id_product_attribute: int, name: string, quantity: int, amount: float, reference: ?string, category_id: ?int, category_name: string, vat_rate: float, vat_approximate: bool}>
+     * @return list<array{product_id: ?int, id_product_attribute: int, name: string, free_key: string, quantity: int, amount: float, reference: ?string, category_id: ?int, category_name: string, vat_rate: float, vat_approximate: bool}>
      */
     private function refundLines(ReportFilter $filter): array
     {
         [$refundWhere, $refundParams] = $this->where('r.completed_at', 'r.terminal_id', 'r.user_id', $filter);
         $lines = $this->connection->fetchAllAssociative(
-            "SELECT rl.product_id, rl.id_product_attribute, rl.name, rl.quantity, rl.amount,
+            'SELECT ' . self::freeItemKey("COALESCE(NULLIF(rl.name, ''), 'Producto')") . " AS free_key,
+                    rl.product_id, rl.id_product_attribute, rl.name, rl.quantity, rl.amount,
                     sl.id AS sale_line_id, sl.reference AS sale_reference, sl.category_id AS sale_category_id, sl.category_name AS sale_category_name,
                     sl.vat_rate AS sale_vat_rate, sl.approximate AS sale_approximate
              FROM refund r INNER JOIN refund_line rl ON rl.refund_id = r.id
@@ -492,6 +504,7 @@ class SalesReportService
                     'product_id' => $productId,
                     'id_product_attribute' => $attribute,
                     'name' => $name,
+                    'free_key' => (string) $line['free_key'],
                     'quantity' => (int) $line['quantity'],
                     'amount' => (float) $line['amount'],
                     'reference' => \is_string($line['sale_reference']) && $line['sale_reference'] !== '' ? $line['sale_reference'] : null,
@@ -507,6 +520,7 @@ class SalesReportService
                 'product_id' => $productId,
                 'id_product_attribute' => $attribute,
                 'name' => $name,
+                'free_key' => (string) $line['free_key'],
                 'quantity' => (int) $line['quantity'],
                 'amount' => (float) $line['amount'],
             ] + $catalog;

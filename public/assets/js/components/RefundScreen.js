@@ -12,7 +12,8 @@
  * "Cambiar" exchanges lines of the selected sale for new items in one operation:
  * the returned lines become credit, the new items are picked with the same catalog
  * search, and only the difference is paid (positive balance) or refunded by the
- * original method (negative balance). The server prices both sides again.
+ * original method (negative balance). The server prices both sides again. A new item
+ * can also be a free item (docs/prd/articulo-libre.md, A6.6), typed in FreeItemModal.
  *
  * Online orders (found in PrestaShop when no TPV sale matches) are marked "Pedido
  * online": they can be refunded or exchanged only once delivered, and no money goes
@@ -44,7 +45,10 @@ const REFUND_REASONS = [
 ];
 
 const RefundScreen = {
-    props: ['cashierName'],
+    // As in SaleScreen: without FreeItemModal.js «Artículo libre» stays hidden.
+    components: typeof FreeItemModal !== 'undefined' ? { 'free-item-modal': FreeItemModal } : {},
+    // freeItemSettings: SaleScreen's, null when this cashier may not add a free item.
+    props: ['cashierName', 'freeItemSettings'],
     emits: ['back', 'notify'],
     setup(props, { emit }) {
         const { session } = useSession;
@@ -72,6 +76,7 @@ const RefundScreen = {
         // Exchange of the selected sale
         const exchangeMode = Vue.ref(false);
         const exchangeLines = Vue.ref([]);
+        const showFreeItem = Vue.ref(false);
         const exchangePayment = Vue.ref('');
         // A ticket paid by bank transfer goes back by transfer (the admin makes it
         // from the bank) or in cash: RefundService::TRANSFER_REFUNDS.
@@ -313,6 +318,28 @@ const RefundScreen = {
             return exchangeMode.value ? exchangeLines : noTicketLines;
         }
 
+        // Free items share product 0, so every picked line gets a key of its own.
+        let lastLineKey = 0;
+
+        function freeItemAllowed() {
+            return Boolean(typeof FreeItemModal !== 'undefined' && props.freeItemSettings);
+        }
+
+        /** A free item the customer takes in the exchange: always a new line, like in the sale. */
+        function addFreeItem({ concept, price, vatRate, qty }) {
+            lastLineKey += 1;
+            exchangeLines.value.push({
+                key: lastLineKey,
+                free_item: true,
+                product_id: 0,
+                id_product_attribute: 0,
+                name: concept,
+                vat_rate: vatRate,
+                unitPrice: round2(price),
+                quantity: qty,
+            });
+        }
+
         function addNoTicketLine(product, combo) {
             const attributeId = combo ? Number(combo.id) : 0;
             const existing = catalogLines().value.find((l) => l.product_id === Number(product.id) && l.id_product_attribute === attributeId);
@@ -323,7 +350,9 @@ const RefundScreen = {
             const label = combo && Array.isArray(combo.attributes) && combo.attributes.length
                 ? ' (' + combo.attributes.map((a) => a.group_name + ': ' + a.attribute_name).join(' / ') + ')'
                 : '';
+            lastLineKey += 1;
             catalogLines().value.push({
+                key: lastLineKey,
                 product_id: Number(product.id),
                 id_product_attribute: attributeId,
                 name: (product.name || 'Producto') + label,
@@ -358,7 +387,8 @@ const RefundScreen = {
         function updateNoTicketQty(idx, qty) {
             const line = catalogLines().value[idx];
             if (line) {
-                line.quantity = Math.max(1, parseInt(qty, 10) || 1);
+                // The server takes up to 999 units of a free item (FreeItemLine).
+                line.quantity = Math.min(line.free_item ? 999 : Infinity, Math.max(1, parseInt(qty, 10) || 1));
             }
         }
 
@@ -455,6 +485,7 @@ const RefundScreen = {
 
         function resetExchange() {
             exchangeMode.value = false;
+            showFreeItem.value = false;
             exchangeLines.value = [];
             exchangePayment.value = '';
             exchangeTendered.value = '';
@@ -580,7 +611,9 @@ const RefundScreen = {
 
         function buildExchangeRequest() {
             const balance = exchangeBalance();
-            const lines = exchangeLines.value.map((l) => ({
+            const lines = exchangeLines.value.map((l) => (l.free_item ? {
+                free_item: true, concept: l.name, name: l.name, product_id: 0, id_product_attribute: 0, qty: l.quantity, price: l.unitPrice, vat_rate: l.vat_rate, discount: 0,
+            } : {
                 product_id: l.product_id, id_product_attribute: l.id_product_attribute, qty: l.quantity, price: l.unitPrice, name: l.name,
             }));
             const request = {
@@ -924,6 +957,9 @@ const RefundScreen = {
             retryNoTicket,
             exchangeMode,
             exchangeLines,
+            showFreeItem,
+            freeItemAllowed,
+            addFreeItem,
             exchangePayment,
             exchangeTendered,
             exchangeCash,
@@ -1201,10 +1237,13 @@ const RefundScreen = {
                             </button>
                             <button class="tpv-btn" style="align-self:flex-start;" @click="pickCombination(null)">Cancelar</button>
                         </div>
+                        <button v-if="freeItemAllowed()" @click="showFreeItem = true" class="tpv-btn" style="min-height:56px; justify-content:center; font-size:15px;">
+                            <icon name="plus" :size="18" /> Artículo libre
+                        </button>
                         <div v-if="exchangeLines.length === 0" style="color:var(--text2); font-size:15px; padding:16px; border:1px dashed var(--border2); border-radius:12px; text-align:center;">Añade lo que se lleva el cliente.</div>
-                        <div v-for="(line, idx) in exchangeLines" :key="line.product_id + ':' + line.id_product_attribute" class="tpv-row" style="cursor:default; flex-wrap:wrap;">
+                        <div v-for="(line, idx) in exchangeLines" :key="line.key" class="tpv-row" style="cursor:default; flex-wrap:wrap;">
                             <div style="flex:1; min-width:180px;">
-                                <div style="color:var(--text); font-size:15px; font-weight:600;">{{ line.name }}</div>
+                                <div style="color:var(--text); font-size:15px; font-weight:600;"><span v-if="line.free_item" class="ticket-free-badge" title="Artículo libre: no está en el catálogo">Libre</span>{{ line.name }}</div>
                                 <div style="color:var(--text2); font-size:13px; font-family:'IBM Plex Mono';">{{ euros(line.unitPrice) }} / ud</div>
                             </div>
                             <div class="tpv-stepper">
@@ -1302,6 +1341,8 @@ const RefundScreen = {
                     </div>
                 </div>
             </div>
+
+            <free-item-modal v-if="exchangeMode && showFreeItem && freeItemAllowed()" :settings="freeItemSettings" :receive="addFreeItem" @close="showFreeItem = false" />
 
             <div v-if="confirmModal" style="position:fixed; top:0; left:0; width:100%; height:100%; background:rgba(0,0,0,0.5); display:flex; align-items:center; justify-content:center; z-index:1000;">
                 <div style="background:var(--surface); border:1px solid var(--border2); border-radius:14px; padding:24px; max-width:440px; width:90%; display:flex; flex-direction:column; gap:16px;">

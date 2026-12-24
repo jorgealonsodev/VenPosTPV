@@ -453,6 +453,78 @@ final class FreeItemCheckoutMySqlIntegrationTest extends TestCase
         $this->assertSame('done', $this->connection->fetchOne('SELECT status FROM outbox WHERE order_id = ?', [$result['order_id']]));
     }
 
+    /** @return iterable<string, array{0: string}> what the module answers for the free line of the cart below */
+    public static function refusedGenericProducts(): iterable
+    {
+        yield 'slot of another product' => ['{"products.1.id_product_attribute":"Not a slot of the generic product of this VAT rate"}'];
+        yield 'rate without product' => ['{"products.1.vat_rate":"No generic free item product for this VAT rate"}'];
+    }
+
+    /** A sale of a catalog line and a free line, ready to upload. */
+    private function mixedSaleDue(): int
+    {
+        $this->setUpGenericProducts();
+        $id = (int) $this->service()->createOrder(1, self::cart([['product_id' => self::PRODUCT, 'name' => 'Camiseta', 'price' => self::PRICE, 'qty' => 1], self::free('Arreglo', 5.0)], 17.1), 'card', 0.0)['order_id'];
+        $this->makeDue($id);
+
+        return $id;
+    }
+
+    /** @return array<string, mixed> the row after one upload the shop refuses with $details, or accepts when null */
+    private function upload(int $orderId, ?string $details): array
+    {
+        $client = $this->createMock(PsOrderClient::class);
+        $client->method('createReferencedOrder')->willReturnCallback(static fn (array $payload): array => $details !== null
+            ? throw CheckoutException::psRejected(422, $details)
+            : ['order_id' => 9471003, 'reference' => $payload['reference'], 'total_paid' => 17.1, 'replayed' => false]);
+        (new OutboxSync($this->connection, $client))->run();
+        $row = $this->connection->fetchAssociative('SELECT status, last_error FROM outbox WHERE order_id = ?', [$orderId]);
+        $this->makeDue($orderId);
+
+        return $row;
+    }
+
+    #[DataProvider('refusedGenericProducts')]
+    public function testRefusedGenericProductsAreSetUpAgainAndTheSaleIsUploaded(string $details): void
+    {
+        $order = $this->mixedSaleDue();
+
+        $row = $this->upload($order, $details);
+        $this->assertSame('pending', $row['status'], 'retried, not an incident');
+        $this->assertStringContainsString('se vuelven a preparar', $row['last_error']);
+        $this->assertSame([], (new FreeItemSettingsStore($this->connection))->loadPsProducts(), 'the setup runs again');
+
+        $this->setUpGenericProducts(['21.00' => 31, '10.00' => 32]);
+        $this->assertSame(['status' => 'done', 'last_error' => null], $this->upload($order, null));
+    }
+
+    #[DataProvider('refusedGenericProducts')]
+    public function testARefusalThatTheSetupDoesNotRepairIsAnIncident(string $details): void
+    {
+        $order = $this->mixedSaleDue();
+        $first = $this->upload($order, $details);
+        // The setup has not run yet (the shop did not answer it): still waiting, same reason.
+        $this->assertSame($first, $this->upload($order, $details));
+        $this->setUpGenericProducts();
+
+        $row = $this->upload($order, $details);
+
+        $this->assertSame('incident', $row['status']);
+        $this->assertStringContainsString('sigue rechazando los productos del artículo libre', $row['last_error']);
+        $this->assertStringContainsString($details, $row['last_error'], 'with the answer of the shop');
+        $this->assertCount(2, (new FreeItemSettingsStore($this->connection))->loadPsProducts(), 'the setup is not repeated for ever');
+    }
+
+    public function testTheSameRefusalOfACatalogLineIsStillAnIncident(): void
+    {
+        $order = $this->mixedSaleDue();
+
+        $row = $this->upload($order, '{"products.0.id_product_attribute":"Not a slot of the generic product of this VAT rate"}');
+
+        $this->assertSame('incident', $row['status']);
+        $this->assertCount(2, (new FreeItemSettingsStore($this->connection))->loadPsProducts(), 'the setup is kept');
+    }
+
     public function testACatalogProductNotFoundInPrestaShopIsStillAnIncident(): void
     {
         $this->setUpGenericProducts();

@@ -79,6 +79,8 @@ PrestaShop calcula el IVA de cada línea con la regla de impuestos del producto 
    - **N combinaciones «hueco»** (por defecto 20, atributo «Línea TPV» 1…20), para que cada artículo libre del mismo tipo sea un `order_detail` distinto con su propio precio y su propia devolución.
 2. El módulo devuelve los ids (producto y combinaciones por tipo) en una respuesta firmada; el TPV los guarda en ajustes. La sincronización del catálogo **excluye** esos productos, para que nunca aparezcan en la búsqueda ni en `catalog_product`.
 3. El outbox de la venta guarda la línea libre con `free_item`, `vat_rate`, `concept`, `price`, `qty` y su número de hueco. `OutboxSync::processSale` (`src/Service/Sync/OutboxSync.php:239`) resuelve en ese momento el producto y la combinación: así una venta hecha antes de configurar los ids se sube después sin rehacerla. Si faltan los ids, la fila se **reintenta** con el error «Falta configurar el artículo libre en PrestaShop» (no es incidencia definitiva).
+   - Si la tienda rechaza una línea **libre** con «Product not found», «Not a slot of the generic product of this VAT rate» o «No generic free item product for this VAT rate», el TPV olvida los ids, el paso `free-item-products` los vuelve a preparar y la venta se reintenta sola. El mismo rechazo en una línea del catálogo sigue siendo una incidencia.
+   - En los dos últimos casos se prepara **una sola vez**: si la tienda vuelve a rechazar la venta con los productos recién preparados, la fila pasa a **incidencia** con la respuesta de la tienda.
 4. El módulo, para cada línea libre: añade el hueco al carrito y crea un precio específico **solo para ese carrito** (`SpecificPrice` con `id_cart`, `id_product`, `id_product_attribute`, `price` = neto con 6 decimales, `reduction = 0`). Después de `validateOrder` cambia `order_detail.product_name` por el concepto y borra los precios específicos del carrito.
 5. Más de 20 artículos libres del mismo tipo en un ticket: el cobro lo rechaza con 422 («Máximo 20 artículos libres del mismo IVA por ticket»).
 6. En el back office el pedido se ve con la referencia del ticket, una línea por artículo libre con su concepto, el IVA correcto y el importe sin descuento manual (igual que las líneas de catálogo hoy).
@@ -92,19 +94,21 @@ Hecho en el TPV, sin cambios en el módulo (usa `orderlookup`, 0.5.0, y `refunds
 2. `restock` se fuerza a `false` en la línea libre, aunque el navegador pida reponer; la pantalla no muestra «Reponer stock» en ella. `refund_line` la guarda con `product_id = 0` y el concepto en `name`, que es por lo que la agrupa el informe por producto.
 3. El abono se sube a PrestaShop sobre el `order_detail` del hueco (producto genérico + combinación). El outbox guarda `free_item` y `line_index`; al enviarlo, `OutboxSync` lee las líneas reales del pedido (`POST /module/tpvconnect/orderlookup`) y `FreeItemOrderLines` busca la suya:
    - por los ids actuales de su tipo de IVA y su hueco, si el pedido tiene esa línea (PrestaShop no reutiliza ids);
-   - si los genéricos se volvieron a crear después de la venta, por concepto, cantidad y precio; las líneas iguales del mismo IVA se distinguen por el orden de los huecos;
+   - si los genéricos se volvieron a crear después de la venta, por concepto, cantidad y precio sin descuento (el que guarda el pedido); las líneas iguales del mismo IVA se distinguen por el orden de los huecos;
    - si no se puede identificar (p. ej. mismo concepto, cantidad y precio a dos tipos de IVA, o la línea ya no está en el pedido), la fila es una **incidencia** y no se envía ningún abono. Si la tienda no responde, se reintenta.
 4. La cuota del abono: en una venta con varios tipos de IVA, si se devuelve un artículo libre, `recordCreditNote` suma la cuota de cada línea devuelta a su tipo (`FreeItemRefundVat`, con los tipos de `sale_line`). Las devoluciones solo de catálogo siguen con el tipo medio de la venta.
 5. Devolución **sin ticket** de un artículo libre: no se admite (no hay precio de catálogo, `planNoTicketLines` usa `CatalogPriceResolver`).
-6. Cambios (`ExchangeService`): un artículo libre puede ser parte de lo devuelto (regla A6.1) o de lo nuevo (pasa por `quoteCart`/`createOrder`, regla A2).
+6. Cambios (`ExchangeService`): un artículo libre puede ser parte de lo devuelto (regla A6.1) o de lo nuevo (pasa por `quoteCart`/`createOrder`, regla A2). En «Artículos nuevos que se lleva» hay un botón «Artículo libre», con la misma ventana, ajustes y permiso que en la venta; cada artículo libre es una línea aparte, aunque se repita.
 
 ### A7 — Permisos y límites
-1. Ajuste «Artículo libre»: activado o no (por defecto activado), y quién puede usarlo: `todos` (por defecto) o `solo administradores`.
+1. Ajuste «Artículo libre» (Ajustes → Tienda, `GET`/`PUT /api/settings/free-item`, solo administradores): activado o no (por defecto activado), y quién puede usarlo: `todos` (por defecto) o `solo administradores`.
 2. El servidor comprueba el rol de la sesión en el cobro, no solo el botón.
 3. Precio máximo por unidad configurable (por defecto 1.000,00 €). Un importe por encima no se puede autorizar en la caja: se cambia el ajuste.
 
 ### A8 — Tipos de IVA
-- Lista configurable entre 21 %, 10 %, 4 % y exento (0 %). Por defecto solo 21 %. Solo se pueden activar tipos cuyo producto genérico exista en PrestaShop.
+- Lista configurable entre 21 %, 10 %, 4 % y exento (0 %). Por defecto 21 % y 10 %. Ajustes ofrece 21, 10 y 4 %; el 0 % no, hasta resolver el motivo de exención (P2): la factura completa rechaza una línea sin IVA. El primero marcado, en ese orden, es el predeterminado de la caja.
+- Al añadir un tipo, la tarea programada crea solo su producto genérico en PrestaShop (paso `free-item-products`, `docs/provisioning.md`); mientras tanto se puede vender y la subida espera. Si PrestaShop no tiene un grupo de impuestos activo para ese tipo, el paso queda pendiente con un motivo que nombra el tipo, y los demás tipos se preparan igual. Con el artículo libre desactivado solo se preparan los productos que necesitan las ventas pendientes de subir.
+- Al quitar un tipo ya no se venden artículos libres nuevos con él, pero se conservan los ids de su producto genérico: las ventas pendientes de subir y las devoluciones de ese tipo siguen funcionando.
 - «Exento» exige elegir el motivo de exención para la futura factura y VERI\*FACTU (P2).
 
 ### A9 — Cupones, descuentos, aparcados y sin conexión

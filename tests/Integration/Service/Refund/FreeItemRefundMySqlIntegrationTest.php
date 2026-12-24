@@ -291,6 +291,27 @@ final class FreeItemRefundMySqlIntegrationTest extends TestCase
         $this->assertSame([[22, 2202], [22, 2203], [23, 2301]], $this->slipLines());
     }
 
+    /**
+     * The upload carries the price before discounts (as for catalog lines), which is
+     * also the price of the sale line: a discount never hides the line of the order.
+     */
+    public function testDiscountedLinesAreStillFoundAfterTheGenericProductsAreRecreated(): void
+    {
+        // Two lines that differ only in their discount, and 10 % off the whole ticket.
+        $order = $this->sell([['discount' => 50] + self::free('Arreglo', 10.0), self::free('Arreglo', 10.0), ['discount' => 25] + self::free('Cuota', 40.0, 10)], 40.5, ['type' => 'pct', 'value' => 10]);
+        $this->sync();
+        $this->assertEquals([10.0, 10.0, 40.0], array_column($this->shopLines, 'unit_price_tax_incl'), 'the order holds the price before discounts');
+        $this->setUpGenericProducts(['21.00' => 32, '10.00' => 33]);
+        foreach ([1, 0, 2] as $line) {
+            $this->refund($order, $line);
+        }
+
+        $this->assertSame(3, $this->sync()['uploaded']);
+
+        $this->assertSame([[22, 2202], [22, 2201], [23, 2301]], $this->slipLines());
+        $this->assertSame([9.0, 4.5, 27.0], array_map(static fn (array $slip): float => $slip['lines'][0]['amount'], $this->slips), 'each line gives back what was paid for it');
+    }
+
     public function testTheOrderIsStillResolvedWhileTheGenericProductsAreForgotten(): void
     {
         $order = $this->sell([self::free('Arreglo', 5.0)], 5.0);
@@ -417,6 +438,21 @@ final class FreeItemRefundMySqlIntegrationTest extends TestCase
         $this->assertSame(20.0, $result['credit']);
         $this->assertSame(7.9, $result['refund']['cash_amount'], 'what the new item does not absorb');
         $this->assertSame(4, (int) $this->connection->fetchOne('SELECT quantity FROM catalog_stock WHERE id_product = ?', [self::PRODUCT]), 'only the new item moves stock');
+    }
+
+    /** The lines as RefundScreen sends them. */
+    public function testFreeItemsCanBeTheNewItemsOfAnExchange(): void
+    {
+        $order = $this->sell([self::free('KRAKEN L NAVY', 40.0)], 40.0);
+        $service = new ExchangeService($this->refunds(), $this->checkout(), $this->connection);
+        $new = [self::free('Arreglo', 25.0), self::free('Arreglo', 30.0)];
+
+        $result = $service->processExchange(1, 0, [['line_index' => 0, 'quantity' => 1, 'restock' => false]], 'size', '', ['lines' => $new, 'total' => 55.0], 'card', 0.0, false, 1, $order);
+
+        $this->assertSame('done', $result['status']);
+        $this->assertSame(15.0, $result['balance']);
+        $upload = json_decode((string) $this->connection->fetchOne("SELECT payload FROM outbox WHERE order_id = ? AND type = 'sale'", [$result['sale']['order_id']]), true);
+        $this->assertEquals([[1, 25.0], [2, 30.0]], array_map(static fn (array $p): array => [$p['slot'], $p['price']], $upload['products']));
     }
 
     /** @return iterable<string, array{0: list<string>}> */
