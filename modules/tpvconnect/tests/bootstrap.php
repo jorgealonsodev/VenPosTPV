@@ -155,8 +155,10 @@ if (!class_exists('Db', false)) {
         public static function getInstance(): self { return self::$instance ??= new self(); }
         /** @var list<string> statements execute() received, in order */
         public static array $executed = [];
+        /** delete() fails on this table */
+        public static ?string $failingTable = null;
         public function execute(string $sql, bool $useCache = true): bool { self::$executed[] = $sql; return true; }
-        public function delete(string $table, string $where = '', int $limit = 0, bool $useCache = true, bool $addPrefix = true): bool { return $this->execute('DELETE FROM `' . _DB_PREFIX_ . $table . '` WHERE ' . $where); }
+        public function delete(string $table, string $where = '', int $limit = 0, bool $useCache = true, bool $addPrefix = true): bool { return $this->execute('DELETE FROM `' . _DB_PREFIX_ . $table . '` WHERE ' . $where) && $table !== self::$failingTable; }
         public function executeS(string $sql, bool $array = true, bool $useCache = true): array|false
         {
             if (preg_match("/(GET_LOCK|RELEASE_LOCK)\\('([^']+)'/", $sql, $matches)) {

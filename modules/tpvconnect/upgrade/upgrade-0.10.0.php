@@ -25,13 +25,13 @@ function upgrade_module_0_10_0(Module $module): bool
 {
     $gateway = new PsFreeItemSetupGateway();
     foreach (FreeItemCatalog::load() as $entry) {
-        $gateway->removeFromSelections($entry['id_product']);
+        $removed = $gateway->removeFromSelections($entry['id_product']);
         $deleted = Db::getInstance()->delete(
             'specific_price',
             '`id_product` = ' . $entry['id_product'] . ' AND `id_cart` > 0 AND `id_cart` NOT IN (
                 SELECT `id_cart` FROM `' . _DB_PREFIX_ . "cart` WHERE `date_add` >= '" . date('Y-m-d H:i:s', time() - 3600) . "')"
         );
-        if (!$deleted) {
+        if (!$removed || !$deleted) {
             return false;
         }
     }

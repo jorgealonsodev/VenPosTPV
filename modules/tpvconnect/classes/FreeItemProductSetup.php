@@ -239,10 +239,11 @@ class PsFreeItemSetupGateway implements FreeItemSetupGateway
      * and not in the shop's search: a coupon or price rule limited to a category,
      * Inicio included, must never reach a free item (articulo-libre.md, A9).
      */
-    public function removeFromSelections(int $idProduct): void
+    public function removeFromSelections(int $idProduct): bool
     {
-        Db::getInstance()->delete('category_product', 'id_product = ' . $idProduct);
-        Db::getInstance()->delete('search_index', 'id_product = ' . $idProduct);
+        $uncategorized = Db::getInstance()->delete('category_product', 'id_product = ' . $idProduct);
+
+        return Db::getInstance()->delete('search_index', 'id_product = ' . $idProduct) && $uncategorized;
     }
 
     public function findOrCreateCombination(int $idProduct, int $idAttribute, string $reference, bool $default): int

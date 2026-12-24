@@ -150,7 +150,12 @@ class ReferencedOrderCreator
             $existing = $this->gateway->findOrderByReference($reference);
             if ($existing !== null) {
                 if ($finishReplayed !== null) {
-                    $finishReplayed($existing['order_id']);
+                    try {
+                        $finishReplayed($existing['order_id']);
+                    } catch (Throwable $e) {
+                        // The TPV needs to know the order exists more than it needs it complete.
+                        PrestaShopLogger::addLog(sprintf('TPV Connect: the repeated order %d could not be completed (%s)', $existing['order_id'], get_class($e)), 2);
+                    }
                 }
 
                 return $existing + ['replayed' => true];

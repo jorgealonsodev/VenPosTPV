@@ -220,6 +220,19 @@ class ReleaseMetadataTest extends TestCase
         self::assertSame($before, \Configuration::$values);
     }
 
+    public function test_0_10_0_upgrade_reports_a_product_it_could_not_take_out_of_its_categories(): void
+    {
+        \Configuration::$values = [\FreeItemCatalog::CONFIG_KEY => json_encode(['21.00' => ['id_product' => 30, 'slots' => [1 => 301]]])];
+        require_once dirname(__DIR__, 2) . '/upgrade/upgrade-0.10.0.php';
+
+        \Db::$failingTable = 'category_product';
+        try {
+            self::assertFalse(upgrade_module_0_10_0(new \Module()));
+        } finally {
+            \Db::$failingTable = null;
+        }
+    }
+
     public function test_0_10_0_upgrade_changes_nothing_in_a_shop_without_generic_products(): void
     {
         \Configuration::$values = [];

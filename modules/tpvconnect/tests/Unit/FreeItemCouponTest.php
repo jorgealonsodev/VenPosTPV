@@ -19,6 +19,7 @@ final class CartPriceGateway implements \FreeItemOrderGateway
     /** @var list<string> */
     public array $renamed = [];
     public ?\Throwable $renameFails = null;
+    public ?\RuntimeException $deleteFails = null;
     public bool $priceFails = false;
 
     public function addCartPrice(int $idCart, int $idProduct, int $idProductAttribute, float $netPrice): void
@@ -47,6 +48,9 @@ final class CartPriceGateway implements \FreeItemOrderGateway
 
     public function deleteCartPrices(int $idCart): void
     {
+        if ($this->deleteFails !== null) {
+            throw $this->deleteFails;
+        }
         unset(\CouponTestState::$cartPrices[$idCart]);
     }
 
@@ -235,6 +239,26 @@ final class FreeItemCouponTest extends TestCase
 
         self::assertSame(55, $this->checkout()->redeem(self::order($preview, $products), self::validateOrder())['order_id']);
         self::assertStringContainsString('55', \PrestaShopLogger::$logs[0]['message']);
+    }
+
+    public function test_a_price_that_cannot_be_deleted_hides_neither_the_answer_nor_the_locks(): void
+    {
+        $products = [self::free()];
+        $preview = $this->checkout()->preview(self::preview($products));
+        \CouponTestState::$lockQueries = [];
+        $create = function (\Cart $cart, float $total): array {
+            // Only the clean-up at the end fails: the one before pricing must still stop the sale.
+            $this->gateway->deleteFails = new \RuntimeException('database gone');
+
+            return self::validateOrder()($cart, $total);
+        };
+
+        self::assertSame(55, $this->checkout()->redeem(self::order($preview, $products), $create)['order_id']);
+
+        $names = static fn (string $operation): array => array_column(array_filter(\CouponTestState::$lockQueries, static fn (array $q): bool => $q['operation'] === $operation), 'name');
+        self::assertCount(2, $names('GET_LOCK'));
+        self::assertSame($names('GET_LOCK'), array_reverse($names('RELEASE_LOCK')));
+        self::assertStringContainsString('price', \PrestaShopLogger::$logs[0]['message']);
     }
 
     public function test_a_price_or_rate_other_than_the_quoted_one_is_refused_before_any_order(): void
