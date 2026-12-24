@@ -22,7 +22,7 @@ Out: stock, barcode, labels (no catalog product); 20 lines per rate; category st
 - [ ] T2 S4, S5, S7 — delegated, c341ef5 on feat/free-item-settings, verification in progress
 - [ ] T3 S3, S6 + review notes of L10 — delegated, merged with T2 in d28e88d on feat/free-item-exchange, verification in progress
 - [ ] T4 S8, S9 — after T1 (shares CheckoutService.php and the module)
-- [ ] T5 S10 — delegated, worktree credit-note-vat, in progress
+- [ ] T5 S10 — delegated, committed on fix/credit-note-vat, independent verification in progress
 
 ## Log
 - L1 (2026-12-24) User: «mi clienta, me dice que intento hacer una devolucion y cuando metio el ticket, dice que no seja seleccionar [Image #1] [Image #2] mira ver que pasa». Order 18842, ticket A26001529, line «KRAKEN L NAVY».
@@ -39,3 +39,4 @@ Out: stock, barcode, labels (no catalog product); 20 lines per rate; category st
 - L12 (2026-12-24) User: «me dice que si le dejo devolver». First free item refund in production accepted by the TPV; its slip in PrestaShop was not checked.
 - L13 (2026-12-24) T3 written (full suite 2332 tests, 0 failures) and merged with T2 on feat/free-item-exchange (71 JS files pass); both are verified and deployed together because T3 needs the T2 setup changes.
 - L14 (2026-12-24) T5 written on fix/credit-note-vat (2341 tests, 0 failures). Found: credit notes without a sale were recorded at a fixed 21 % while the paper used the catalog rate. Under the user's «haz lo que consideres mas optimo» (L6), S10 now covers it. Not in scope: the VAT-by-rate report rounds per refund line and leaves out online refunds.
+- L15 (2026-12-24) T5 finished: 2349 tests, 0 failures; 70 random no-ticket refunds at 21 % record the same VAT as main; a 10.00 € online refund at 10 % records 0.91 instead of 1.74.
