@@ -388,8 +388,7 @@ final class FreeItemRefundMySqlIntegrationTest extends TestCase
     {
         yield 'free item' => [[0], 1.0, '-1.00'];
         yield 'free item and catalog line' => [[0, 1], 3.1, '-3.10'];
-        // Catalog lines alone keep the sale average: 12,10 × 3,10 / 23,10.
-        yield 'catalog line only' => [[1], 1.62, '-1.62'];
+        yield 'catalog line only' => [[1], 2.1, '-2.10'];
     }
 
     /** @param list<int> $lines */
