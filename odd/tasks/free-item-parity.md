@@ -13,7 +13,7 @@ Delivery: one branch per task, T1 deployed first. Runner: PHPUnit with `.runtime
 - S7: the «Por producto» report groups concepts that differ only in capitals in one row, sales and refunds alike.
 - S8: vouchers and coupons can be used on a ticket with free items, with TPV and PrestaShop totals and VAT matching to the cent. Needs the module redeployed and a trial on a test PrestaShop 9.2 first.
 - S9: when the module replays an order that was created but not renamed, its free lines take their concept (ships with the S8 module).
-- S10: the credit note of a sale with several VAT rates uses the rate of each returned line, catalog lines included, in the fiscal record and on paper. Credit notes already issued are never changed; sales without per-line VAT keep the average.
+- S10: the credit note of a sale with several VAT rates uses the rate of each returned line, catalog lines included, in the fiscal record and on paper. Credit notes already issued are never changed; sales without per-line VAT keep the average. Credit notes without a TPV sale (without ticket, online) use the catalog rate of each line instead of a fixed 21 %, and paper always shows the recorded VAT.
 
 Out: stock, barcode, labels (no catalog product); 20 lines per rate; category stays «Sin categoría» (docs/prd/informes-ventas.md).
 
@@ -38,3 +38,4 @@ Out: stock, barcode, labels (no catalog product); 20 lines per rate; category st
 - L11 (2026-12-24) T2 committed as c341ef5 (full suite 2329 tests, 0 failures); independent check with a browser in progress. T3 and T5 start in parallel in their own worktrees.
 - L12 (2026-12-24) User: «me dice que si le dejo devolver». First free item refund in production accepted by the TPV; its slip in PrestaShop was not checked.
 - L13 (2026-12-24) T3 written (full suite 2332 tests, 0 failures) and merged with T2 on feat/free-item-exchange (71 JS files pass); both are verified and deployed together because T3 needs the T2 setup changes.
+- L14 (2026-12-24) T5 written on fix/credit-note-vat (2341 tests, 0 failures). Found: credit notes without a sale were recorded at a fixed 21 % while the paper used the catalog rate. Under the user's «haz lo que consideres mas optimo» (L6), S10 now covers it. Not in scope: the VAT-by-rate report rounds per refund line and leaves out online refunds.
