@@ -19,9 +19,9 @@ Out: stock, barcode, labels (no catalog product); 20 lines per rate; category st
 
 ## Tasks
 - [x] T1 S1 — delegated; 5e01171, 770e393, merged in 20884ef, deployed 2026-12-24 12:06; refunded by the shop the same day
-- [ ] T2 S4, S5, S7 — delegated, c341ef5 on feat/free-item-settings, verification in progress
-- [ ] T3 S3, S6 + review notes of L10 — delegated, merged with T2 in d28e88d on feat/free-item-exchange, verification in progress
-- [ ] T4 S8, S9 — after T1 (shares CheckoutService.php and the module)
+- [x] T2 S4, S5, S7 — delegated, c341ef5, verified, merged in e40209b, deployed 2026-12-24 12:29
+- [x] T3 S3, S6 + review notes of L10 — delegated, d28e88d, verified, merged in e40209b, deployed 2026-12-24 12:29
+- [ ] T4 S8, S9 — delegated, worktree free-item-coupons, in progress
 - [ ] T5 S10 — delegated, committed on fix/credit-note-vat, independent verification in progress
 
 ## Log
@@ -40,3 +40,4 @@ Out: stock, barcode, labels (no catalog product); 20 lines per rate; category st
 - L13 (2026-12-24) T3 written (full suite 2332 tests, 0 failures) and merged with T2 on feat/free-item-exchange (71 JS files pass); both are verified and deployed together because T3 needs the T2 setup changes.
 - L14 (2026-12-24) T5 written on fix/credit-note-vat (2341 tests, 0 failures). Found: credit notes without a sale were recorded at a fixed 21 % while the paper used the catalog rate. Under the user's «haz lo que consideres mas optimo» (L6), S10 now covers it. Not in scope: the VAT-by-rate report rounds per refund line and leaves out online refunds.
 - L15 (2026-12-24) T5 finished: 2349 tests, 0 failures; 70 random no-ticket refunds at 21 % record the same VAT as main; a 10.00 € online refund at 10 % records 0.91 instead of 1.74.
+- L16 (2026-12-24 12:29) T2 and T3 deployed from main e40209b: 12 files, server copies matched 20884ef before and match main after, cache rotated to `prod.old-20261224122905`, login and api/health 200, the new endpoint answers 401 without session. Independent verification S3-S7 PASS on d28e88d (2355 PHP tests, 71 JS files, 253 module tests, 0 failures) with a browser at 1366x768 and 1024x768. Added after it: a refused setting scrolls into view (checked in a browser; the first version did not scroll). Native assessment: medium, no review due. No module change or migration.
