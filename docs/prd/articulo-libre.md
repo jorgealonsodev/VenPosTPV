@@ -94,12 +94,14 @@ Alternativa descartada: subir el pedido sin esas líneas y anotarlas en un mensa
 6. Cambios (`ExchangeService`): un artículo libre puede ser parte de lo devuelto (regla A6.1) o de lo nuevo (pasa por `quoteCart`/`createOrder`, regla A2).
 
 ### A7 — Permisos y límites
-1. Ajuste «Artículo libre»: activado o no (por defecto activado), y quién puede usarlo: `todos` (por defecto) o `solo administradores`.
+1. Ajuste «Artículo libre» (Ajustes → Tienda, `GET`/`PUT /api/settings/free-item`, solo administradores): activado o no (por defecto activado), y quién puede usarlo: `todos` (por defecto) o `solo administradores`.
 2. El servidor comprueba el rol de la sesión en el cobro, no solo el botón.
 3. Precio máximo por unidad configurable (por defecto 1.000,00 €). Un importe por encima no se puede autorizar en la caja: se cambia el ajuste.
 
 ### A8 — Tipos de IVA
-- Lista configurable entre 21 %, 10 %, 4 % y exento (0 %). Por defecto solo 21 %. Solo se pueden activar tipos cuyo producto genérico exista en PrestaShop.
+- Lista configurable entre 21 %, 10 %, 4 % y exento (0 %). Por defecto 21 % y 10 %. Ajustes ofrece 21, 10 y 4 %; el 0 % no, hasta resolver el motivo de exención (P2): la factura completa rechaza una línea sin IVA. El primero marcado, en ese orden, es el predeterminado de la caja.
+- Al añadir un tipo, la tarea programada crea solo su producto genérico en PrestaShop (paso `free-item-products`, `docs/provisioning.md`); mientras tanto se puede vender y la subida espera. Si PrestaShop no tiene un grupo de impuestos activo para ese tipo, el paso queda pendiente con un motivo que nombra el tipo, y los demás tipos se preparan igual. Con el artículo libre desactivado solo se preparan los productos que necesitan las ventas pendientes de subir.
+- Al quitar un tipo ya no se venden artículos libres nuevos con él, pero se conservan los ids de su producto genérico: las ventas pendientes de subir y las devoluciones de ese tipo siguen funcionando.
 - «Exento» exige elegir el motivo de exención para la futura factura y VERI\*FACTU (P2).
 
 ### A9 — Cupones, descuentos, aparcados y sin conexión

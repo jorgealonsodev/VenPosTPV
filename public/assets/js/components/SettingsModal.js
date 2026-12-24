@@ -210,7 +210,7 @@ const SettingsModal = {
             fields.forEach((field) => { values[field] = source && source[field] != null ? String(source[field]) : ''; });
             return JSON.stringify(values);
         }
-        const savedState = { shop: null, till: null, mail: null, edit: null, syncPull: String(syncInterval.value), syncPush: String(syncPushInterval.value), payMethods: null };
+        const savedState = { shop: null, till: null, mail: null, edit: null, syncPull: String(syncInterval.value), syncPush: String(syncPushInterval.value), payMethods: null, freeItem: null };
 
         // Tienda → «Métodos de pago» (PaymentMethodsSettings): the ways of paying the
         // payment window offers, for every till. null until read.
@@ -261,6 +261,68 @@ const SettingsModal = {
                 payMethodsSaving.value = false;
             }
         }
+
+        // Tienda → «Artículo libre» (docs/prd/articulo-libre.md A7, A8), for every till.
+        // null until read. max_price is the text typed, with a comma.
+        const freeItem = Vue.ref(null);
+        const freeItemError = Vue.ref('');
+        const freeItemSaving = Vue.ref(false);
+
+        const freeItemPending = Vue.computed(() => {
+            const rates = freeItem.value && freeItem.value.enabled ? freeItem.value.pending_rates : [];
+            return rates.length === 0 ? '' : 'Preparando en PrestaShop el artículo libre al ' + rates.map((r) => r + ' %').join(' y al ')
+                + '. Se hace solo en unos minutos y las ventas a ese IVA se suben después. Si no termina, el motivo está en Acerca de → Estado de la instalación.';
+        });
+
+        function setFreeItem(data) {
+            freeItem.value = {
+                enabled: data.enabled === true,
+                role: data.role,
+                max_price: Number(data.max_price).toFixed(2).replace('.', ','),
+                vat_rates: data.available_rates.filter((r) => data.vat_rates.includes(r)),
+                available_rates: data.available_rates.slice(),
+                pending_rates: data.pending_rates.slice(),
+            };
+            savedState.freeItem = JSON.stringify(freeItemChoice());
+        }
+
+        /** What is sent; a price that is not a plain amount goes as null and the server says why it is refused. */
+        function freeItemChoice() {
+            const { enabled, role, max_price: typed, vat_rates: rates } = freeItem.value;
+            const price = String(typed).trim();
+            return { enabled, role, max_price: /^\d+([.,]\d{1,2})?$/.test(price) ? Number(price.replace(',', '.')) : null, vat_rates: rates };
+        }
+
+        async function loadFreeItemConfig() {
+            if (typeof ApiClient.freeItemConfig !== 'function') return;
+            freeItemError.value = '';
+            try {
+                setFreeItem((await ApiClient.freeItemConfig()).data);
+            } catch (e) {
+                freeItemError.value = errorText(e, 'No se ha podido cargar el ajuste del artículo libre');
+            }
+        }
+
+        function toggleFreeItemRate(rate) {
+            const on = freeItem.value.vat_rates;
+            freeItem.value.vat_rates = freeItem.value.available_rates.filter((r) => (r === rate ? !on.includes(r) : on.includes(r)));
+            freeItemError.value = '';
+        }
+
+        async function saveFreeItemConfig() {
+            if (!freeItem.value) return;
+            freeItemSaving.value = true;
+            freeItemError.value = '';
+            try {
+                setFreeItem((await ApiClient.saveFreeItemConfig(freeItemChoice())).data);
+                flash('Artículo libre guardado para todas las cajas');
+            } catch (e) {
+                freeItemError.value = errorText(e, 'No se ha podido guardar el artículo libre');
+            } finally {
+                freeItemSaving.value = false;
+            }
+        }
+
         function markShopSaved() { savedState.shop = terminal.value ? pick(terminal.value, SHOP_FIELDS) : null; }
         function markTillSaved() { savedState.till = terminal.value ? pick(terminal.value, TILL_FIELDS) : null; }
 
@@ -1044,6 +1106,9 @@ const SettingsModal = {
             if (payMethods.value && savedState.payMethods !== null && JSON.stringify(payMethods.value) !== savedState.payMethods) {
                 steps.push(['tienda', async () => { await savePaymentMethods(); return !payMethodsError.value; }]);
             }
+            if (freeItem.value && JSON.stringify(freeItemChoice()) !== savedState.freeItem) {
+                steps.push(['tienda', async () => { await saveFreeItemConfig(); return !freeItemError.value; }]);
+            }
             if (terminal.value && savedState.till !== null && pick(terminal.value, TILL_FIELDS) !== savedState.till) {
                 steps.push(['cajas', async () => { await saveTill(); return !terminalError.value; }]);
             }
@@ -1091,10 +1156,12 @@ const SettingsModal = {
             loadSystemPrinters();
             loadNumbering();
             loadPaymentMethods();
+            loadFreeItemConfig();
         });
 
         return {
             PAY_METHODS, payMethods, payMethodsError, payMethodsSaving, loadPaymentMethods, togglePayMethod, savePaymentMethods,
+            freeItem, freeItemError, freeItemSaving, freeItemPending, loadFreeItemConfig, toggleFreeItemRate, saveFreeItemConfig,
             modalBox, modalStyle, startResize,
             brandBase: ((typeof window !== 'undefined' && window.TPV_BASE) || '') + '/assets/img/brand',
             labelTestStatus, printTestLabel,
@@ -1435,6 +1502,45 @@ const SettingsModal = {
                                 </div>
                                 <div v-if="payMethodsError" style="color:var(--red); font-size:12px;">{{ payMethodsError }}</div>
                             </div>
+
+                            <div v-if="freeItem" style="margin-top:22px; display:flex; flex-direction:column; gap:10px;">
+                                <div style="font-size:14px; font-weight:600; color:var(--text);">Artículo libre</div>
+                                <div style="font-size:12px; color:var(--text3);">Vender algo que no está en el catálogo escribiendo el concepto, el precio y el IVA. Vale para todas las cajas; las que ya están abiertas lo ven al recargar.</div>
+                                <label style="display:flex; align-items:center; gap:10px; min-height:40px; font-size:14px; color:var(--text); cursor:pointer;">
+                                    <input type="checkbox" v-model="freeItem.enabled" style="width:20px; height:20px;" />
+                                    Se puede vender artículo libre
+                                </label>
+                                <div>
+                                    <label for="free-item-role" style="display:block; font-size:12px; color:var(--text3); margin-bottom:6px;">Quién puede usarlo</label>
+                                    <select id="free-item-role" v-model="freeItem.role" :style="INPUT_STYLE + 'min-height:40px; max-width:320px; cursor:pointer;'">
+                                        <option value="all">Todos</option>
+                                        <option value="admin">Solo administradores</option>
+                                    </select>
+                                </div>
+                                <div>
+                                    <label for="free-item-max-price" style="display:block; font-size:12px; color:var(--text3); margin-bottom:6px;">Precio máximo por unidad, con IVA (€)</label>
+                                    <input id="free-item-max-price" v-model="freeItem.max_price" type="text" inputmode="decimal" autocomplete="off" placeholder="1000,00" :style="INPUT_STYLE + 'min-height:40px; max-width:200px;'">
+                                </div>
+                                <div>
+                                    <div style="font-size:12px; color:var(--text3); margin-bottom:6px;">Tipos de IVA que se ofrecen</div>
+                                    <div style="display:flex; gap:20px; flex-wrap:wrap;">
+                                        <label v-for="rate in freeItem.available_rates" :key="rate" style="display:flex; align-items:center; gap:10px; min-height:40px; font-size:14px; color:var(--text); cursor:pointer;">
+                                            <input type="checkbox" :checked="freeItem.vat_rates.includes(rate)" @change="toggleFreeItemRate(rate)" style="width:20px; height:20px;" />
+                                            {{ rate }} %
+                                        </label>
+                                    </div>
+                                    <div style="font-size:12px; color:var(--text3); margin-top:4px;">PrestaShop necesita un grupo de impuestos activo para cada uno. Exento (0 %) no está disponible: no se podría hacer la factura sin la causa de exención.</div>
+                                </div>
+                                <div v-if="freeItemPending" role="status" style="color:var(--orange); font-size:12px;">{{ freeItemPending }}</div>
+                                <div>
+                                    <button @click="saveFreeItemConfig" :disabled="freeItemSaving"
+                                        style="padding:8px 20px; border-radius:9px; border:none; background:var(--green); color:#000; font-family:inherit; font-size:13px; font-weight:600; cursor:pointer;"
+                                        :style="freeItemSaving ? 'opacity:0.6; cursor:not-allowed;' : ''">
+                                        {{ freeItemSaving ? 'Guardando...' : 'Guardar artículo libre' }}
+                                    </button>
+                                </div>
+                            </div>
+                            <div v-if="freeItemError" style="color:var(--red); font-size:12px; margin-top:10px;">{{ freeItemError }}</div>
                         </div>
 
                         <!-- ==================== CAJAS ==================== -->

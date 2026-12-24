@@ -81,7 +81,7 @@ final class FreeItemSetupServiceTest extends TestCase
 
     public function testAModuleRefusalIsReportedWithItsDetails(): void
     {
-        $client = new PsOrderClient('http://shop.test', 'test_secret', new MockHttpClient(new MockResponse(
+        $client = new PsOrderClient('http://shop.test', 'test_secret', new MockHttpClient(static fn (): MockResponse => new MockResponse(
             '{"error":"Validation failed","details":{"vat_rates":"No active tax rules group with 10.00 % for the default country"}}',
             ['http_code' => 422]
         )));
@@ -91,7 +91,8 @@ final class FreeItemSetupServiceTest extends TestCase
             $this->fail('Expected a refusal');
         } catch (CheckoutException $e) {
             $this->assertSame(422, $e->getCode());
-            $this->assertStringContainsString('No active tax rules group with 10.00 % for the default country', $e->getMessage());
+            $this->assertStringStartsWith('IVA 21 % y 10 %: ', $e->getMessage(), 'every rate was refused, the reason once');
+            $this->assertSame(1, substr_count($e->getMessage(), 'No active tax rules group with 10.00 % for the default country'));
         }
         $this->assertNull($saved);
     }

@@ -22,20 +22,45 @@ const SaleScreen = {
         const showPayment = Vue.ref(false);
         const showDiscount = Vue.ref(false);
         // docs/prd/articulo-libre.md A1.1: «Artículo libre» only when the server says
-        // this cashier may use it; any error keeps it hidden (fail closed).
+        // this cashier may use it. Hidden until the first answer; a failed load is tried
+        // again on its own, waiting longer each time, and keeps the last known answer.
         const showFreeItem = Vue.ref(false);
         const freeItemSettings = Vue.ref(null);
         const freeItemAllowed = Vue.computed(() => {
             const s = freeItemSettings.value;
             return !!(typeof FreeItemModal !== 'undefined' && s && s.enabled === true && s.allowed === true && Array.isArray(s.vat_rates) && s.vat_rates.length > 0);
         });
+        const FREE_ITEM_RETRY_MS = [5000, 15000, 30000, 60000];
+        let freeItemRetry = null;
+        let freeItemFailures = 0;
+        let freeItemRequest = 0;
+        function stopFreeItemRetry() {
+            clearTimeout(freeItemRetry);
+            freeItemRetry = null;
+            freeItemRequest += 1; // the answer of a request still on its way is ignored
+        }
         function loadFreeItemSettings() {
             if (typeof ApiClient === 'undefined' || !ApiClient || typeof ApiClient.freeItemSettings !== 'function') {
                 return Promise.resolve();
             }
+            stopFreeItemRetry();
+            const current = freeItemRequest;
             return ApiClient.freeItemSettings()
-                .then((response) => { freeItemSettings.value = response && response.data ? response.data : null; })
-                .catch(() => { freeItemSettings.value = null; });
+                .then((response) => {
+                    if (!response || !response.data) throw new Error('No free item settings in the answer');
+                    if (current !== freeItemRequest) return;
+                    freeItemFailures = 0;
+                    freeItemSettings.value = response.data;
+                })
+                .catch(() => {
+                    if (current !== freeItemRequest) return;
+                    const wait = FREE_ITEM_RETRY_MS[Math.min(freeItemFailures, FREE_ITEM_RETRY_MS.length - 1)];
+                    freeItemFailures += 1;
+                    freeItemRetry = setTimeout(loadFreeItemSettings, wait);
+                });
+        }
+        if (typeof Vue.onUnmounted === 'function') {
+            Vue.onUnmounted(stopFreeItemRetry);
         }
         const showCustomer = Vue.ref(false);
         const showCouponCreation = Vue.ref(false);
@@ -44,6 +69,11 @@ const SaleScreen = {
         const showCashClose = Vue.ref(false);
         const showRefund = Vue.ref(false);
         const showSettings = Vue.ref(false);
+        /** Ajustes may have changed the free item: the button follows without a reload. */
+        function closeSettings() {
+            showSettings.value = false;
+            loadFreeItemSettings();
+        }
         const showLogoutConfirm = Vue.ref(false);
         const showSyncPanel = Vue.ref(false);
         const showTickets = Vue.ref(false);
@@ -359,7 +389,7 @@ const SaleScreen = {
             brandBase: (window.TPV_BASE || '') + '/assets/img/brand',
             showHeaderMenu, mobilePane, cartUnits, eur,
             session, cart, catalog,
-            showPayment, showDiscount, showCustomer, showCouponCreation, showCouponList, showCashClose, showRefund, showSettings,
+            showPayment, showDiscount, showCustomer, showCouponCreation, showCouponList, showCashClose, showRefund, showSettings, closeSettings,
             showLogoutConfirm, showSyncPanel, showTickets, showParkModal, parkNote, showVoidConfirm,
             showIncidents, openIncidents, refreshOutbox, stockByKey, stockNotice, showLabels, showReports,
             parkedCount,
@@ -646,7 +676,7 @@ const SaleScreen = {
             </div>
 
             <!-- Settings Modal -->
-            <settings-modal v-if="showSettings" @close="showSettings = false" />
+            <settings-modal v-if="showSettings" @close="closeSettings" />
 
             <!-- Logout Confirmation -->
             <div v-if="showLogoutConfirm" style="position:fixed; inset:0; background:rgba(0,0,0,0.55); display:flex; align-items:center; justify-content:center; z-index:1000;">
