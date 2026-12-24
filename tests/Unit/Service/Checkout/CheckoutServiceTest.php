@@ -148,6 +148,59 @@ final class CheckoutServiceTest extends TestCase
         $this->assertSame('signed.quote', $preview['quote'], 'the signed quote is unchanged');
     }
 
+    /** @param array<string, mixed> $quote the signed quote's fields beyond the amounts */
+    private function previewWithoutDiscount(array $quote, ?CheckoutException $refusal = null): array
+    {
+        $client = $this->createMock(PsOrderClient::class);
+        $preview = $client->method('previewCoupon');
+        $refusal !== null ? $preview->willThrowException($refusal) : $preview->willReturn([
+            'operation' => 'coupon_preview', 'cart_id' => 7,
+            'before_discount_total' => 23.14, 'discount_amount' => 0.0, 'total_paid' => 23.14,
+            'coupon' => ['code' => 'OTHER', 'expires_at' => '2027-11-10 23:59:59'], 'quote' => 'signed.quote',
+        ]);
+        $client->method('verifyCouponQuote')->with('signed.quote')->willReturn($quote);
+        $client->expects($this->never())->method('createCouponOrder');
+        $reason = $this->createMock(CouponRejectionReason::class);
+        $reason->method('explain')->willReturn(CouponRejectionReason::GENERIC);
+        $cashSession = $this->createMock(CashSessionService::class);
+        $cashSession->method('requireOpenSession')->willReturn(['session_id' => 1, 'terminal_id' => 1]);
+        $conn = $this->catalogConnection(['1' => ['price' => 23.90, 'price_ttc' => 23.14]], 10);
+        $service = $this->createService(client: $client, conn: $conn, cashSessionService: $cashSession, couponCheckoutEnabled: true, couponRejection: $reason);
+
+        return $service->previewCoupon(1, ['lines' => [['product_id' => 1, 'qty' => 1, 'price' => 23.14]], 'total' => 23.14, 'customer' => ['id' => 2]], 'OTHER');
+    }
+
+    public function testACouponThatDiscountsNothingIsRefusedAtThePreview(): void
+    {
+        // TPV Connect 0.9.0 accepts it with 0 €; 0.10.0 refuses it itself.
+        foreach ([null, CheckoutException::couponRejected('{"error":"Coupon checkout failed","details":"Coupon discounts nothing on this order"}')] as $refusal) {
+            try {
+                $this->previewWithoutDiscount([], $refusal);
+                $this->fail('A CheckoutException was expected.');
+            } catch (CheckoutException $e) {
+                $this->assertSame('Este cupón no descuenta nada en esta venta: puede ser solo para productos que no están en el ticket. No se ha gastado; puedes cobrar sin él.', $e->getMessage());
+                $this->assertSame(422, $e->getCode());
+            }
+        }
+    }
+
+    public function testAVoucherTheShopCannotSettleIsExplainedToTheCashier(): void
+    {
+        $this->expectExceptionObject(new CheckoutException('La tienda no puede cuadrar el IVA de esta venta si el vale la paga entera. No se ha gastado; reparte los artículos en dos tickets o cobra sin él.', 422));
+        $this->previewWithoutDiscount([], CheckoutException::couponRejected('{"error":"Coupon checkout failed","details":"Coupon leaves a negative order total"}'));
+    }
+
+    public function testAGiftCouponIsExplainedToTheCashier(): void
+    {
+        $this->expectExceptionObject(new CheckoutException('Este cupón regala un producto y no se puede usar en el TPV. No se ha gastado; puedes cobrar sin él.', 422));
+        $this->previewWithoutDiscount([], CheckoutException::couponRejected('{"error":"Coupon checkout failed","details":"Coupon adds a gift product"}'));
+    }
+
+    public function testAFreeShippingCouponIsKeptWithoutDiscount(): void
+    {
+        $this->assertSame(23.14, $this->previewWithoutDiscount(['free_shipping' => true])['total_paid']);
+    }
+
     public function testACouponTheModuleRejectsIsExplainedToTheCashier(): void
     {
         $client = $this->createMock(PsOrderClient::class);

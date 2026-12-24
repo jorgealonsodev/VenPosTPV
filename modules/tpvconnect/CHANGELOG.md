@@ -7,6 +7,9 @@
 - The price of a free item exists only while the request that needs it runs. Preview and redemption each set it and delete it, so an abandoned preview leaves no sellable hidden product. It now also has an end date 15 minutes later, for a request that dies; those rows are deleted on the next free item order.
 - The hidden generic products are in no category any more (they were in «Inicio»), so a coupon limited to categories never reaches a free item.
 - A repeated request for an order that exists gives its free item lines their concept, for ticket references and for coupons: they kept the generic name when the first request died after creating the order.
+- Fixed: some valid coupons were always refused at the payment with «Coupon discount changed; request a new preview», on any ticket. The module compared the discount of the cart with the rule's own value, which PrestaShop works out another way and may be a cent apart. Each figure is now only compared with itself (docs/tpvconnect-coupons.md); a discount that really changes after the preview is still refused.
+- Fixed, for the same reason: sending a coupon order again after a lost answer could be refused («Existing order coupon lineage does not match preview») although the order existed.
+- A coupon that discounts nothing on the ticket is refused at the preview (`Coupon discounts nothing on this order`), except free shipping coupons, whose quote carries `free_shipping: true`. So is a coupon with a gift product (`Coupon adds a gift product`), which always failed at the payment, and a coupon that pays the whole ticket and leaves PrestaShop's total without VAT at -0.01 (`Coupon leaves a negative order total`), an order PrestaShop cannot save.
 - Upgrade script `upgrade-0.10.0.php`: takes the existing generic products out of every category and deletes the per-cart prices earlier versions left behind. Nothing to do by hand.
 
 ## 0.9.0

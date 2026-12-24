@@ -439,6 +439,10 @@ class CheckoutService
         try {
             $preview = $this->requestCouponPreview($payload);
         } catch (CheckoutException $e) {
+            $reason = CouponRejectionReason::ofModule($e->couponRejectionDetails());
+            if ($reason !== null) {
+                throw CheckoutException::couponRejectedBecause($reason, $e);
+            }
             // The module only says "rejected": tell the cashier why (used, expired…).
             if ($e->isCouponRejected() && $this->couponRejection !== null) {
                 throw CheckoutException::couponRejectedBecause($this->couponRejection->explain($code), $e);
@@ -448,6 +452,11 @@ class CheckoutService
         if (!$this->sameTotal($pricing['total'], (float) $preview['before_discount_total'])
             || !$this->sameTotal((float) $preview['before_discount_total'] - (float) $preview['discount_amount'], (float) $preview['total_paid'])) {
             throw CheckoutException::psValidationFailed('Coupon preview total does not match the local catalog');
+        }
+        if (round((float) $preview['discount_amount'], 2) <= 0
+            && ($this->client->verifyCouponQuote($preview['quote'])['free_shipping'] ?? false) !== true) {
+            // A module before 0.10.0 accepts it, and the ticket would show a coupon that did nothing.
+            throw CheckoutException::couponRejectedBecause(CouponRejectionReason::NO_DISCOUNT);
         }
         if (self::hasFreeItem($payload['products'])) {
             // Checked before the cashier takes any money: the sale is booked with it.

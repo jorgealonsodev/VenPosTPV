@@ -112,7 +112,7 @@ final class FreeItemCouponTest extends TestCase
     {
         return static function (\Cart $cart, float $total): array {
             ++\CouponTestState::$ordersCreated;
-            \Order::record($cart->id, 55, $total, 'ORD55', [['id_cart_rule' => 7, 'value' => 10.0]]);
+            \Order::record($cart->id, 55, $total, 'ORD55', [['id_cart_rule' => 7, 'value' => 10.0]], $total + 10.0);
 
             return ['order_id' => 55, 'reference' => 'ORD55'];
         };

@@ -106,6 +106,8 @@ if (!class_exists('CouponTestState', false)) {
         public static array $addedAddresses = [];
         /** Product ids Cart::updateQty() refuses. */
         public static array $unavailableProducts = [];
+        /** What Cart::getOrderTotal() answers without VAT. */
+        public static float $netTotal = 0.0;
         /** Per-cart prices with VAT: [id_cart]["id_product-id_product_attribute"]. */
         public static array $cartPrices = [];
 
@@ -137,6 +139,7 @@ if (!class_exists('CouponTestState', false)) {
             self::$addedAddresses = [];
             self::$unavailableProducts = [];
             self::$cartPrices = [];
+            self::$netTotal = 0.0;
             Context::$context = new Context();
             Context::$context->language = (object) ['id' => 1];
             Context::$context->shop = (object) ['id' => 1];
@@ -317,7 +320,15 @@ if (!class_exists('Cart', false)) {
             ];
             return $this->save();
         }
-        public function addCartRule(int $idCartRule): bool { $this->cartRules[] = $idCartRule; return $this->save(); }
+        public function addCartRule(int $idCartRule): bool
+        {
+            $this->cartRules[] = $idCartRule;
+            foreach (CouponTestState::$rules as $rule) {
+                // Native: a gift rule puts its product in the cart.
+                if ($rule['id'] === $idCartRule && isset($rule['gift'])) { $this->updateQty(1, $rule['gift']); }
+            }
+            return $this->save();
+        }
         public function checkQuantities(bool $returnErrors = false): bool { return true; }
         public function getProducts(): array { return $this->products; }
         public function getCartRules(): array
@@ -325,7 +336,7 @@ if (!class_exists('Cart', false)) {
             $rules = [];
             foreach ($this->cartRules as $id) {
                 foreach (CouponTestState::$rules as $rule) {
-                    if ($rule['id'] === $id) { $rules[] = ['id_cart_rule' => $id, 'value_real' => (float) $rule['reduction']]; }
+                    if ($rule['id'] === $id) { $rules[] = ['id_cart_rule' => $id, 'value_real' => (float) ($rule['value_real'] ?? $rule['reduction'])]; }
                 }
             }
             return $rules;
@@ -369,6 +380,7 @@ if (!class_exists('Cart', false)) {
         public function getOrderTotal(bool $withTaxes = true, int $type = self::BOTH, mixed $products = null, mixed $idCarrier = null, bool $useCache = false, bool $keepOrderPrices = false): float
         {
             CouponTestState::$totalQueries[] = ['type' => $type, 'use_cache' => $useCache];
+            if (!$withTaxes) { return CouponTestState::$netTotal; }
             $productsTotal = 0.0;
             foreach ($this->products as $product) { $productsTotal += CouponTestState::price($this->id, $product) * $product['cart_quantity']; }
             if ($type === self::ONLY_PRODUCTS) {
@@ -395,6 +407,8 @@ if (!class_exists('CartRule', false)) {
         public string $date_to = '0000-00-00 00:00:00';
         public bool $active = false;
         public int $quantity = 0;
+        public bool $free_shipping = false;
+        public int $gift_product = 0;
         public bool $loaded = false;
         public function __construct(int $id = 0)
         {
@@ -406,6 +420,8 @@ if (!class_exists('CartRule', false)) {
                     $this->date_to = $rule['date_to'];
                     $this->active = $rule['active'] ?? true;
                     $this->quantity = $rule['quantity'] ?? 1;
+                    $this->free_shipping = $rule['free_shipping'] ?? false;
+                    $this->gift_product = $rule['gift'] ?? 0;
                     $this->loaded = true;
                 }
             }
@@ -432,6 +448,7 @@ if (!class_exists('Order', false)) {
         public int $id = 0;
         public string $reference = '';
         public float $total_paid = 0.0;
+        public float $total_products_wt = 0.0;
         public array $cart_rules = [];
         public bool $loaded = false;
         public function __construct(int $id = 0)
@@ -439,9 +456,9 @@ if (!class_exists('Order', false)) {
             if (isset(CouponTestState::$orders[$id])) { foreach (CouponTestState::$orders[$id] as $key => $value) { $this->$key = $value; } $this->loaded = true; }
         }
         public static function getIdByCartId(int $idCart): int { return CouponTestState::$orders['cart:' . $idCart]['id'] ?? 0; }
-        public static function record(int $idCart, int $idOrder, float $total, string $reference, array $cartRules = []): void
+        public static function record(int $idCart, int $idOrder, float $total, string $reference, array $cartRules = [], float $products = 100.0): void
         {
-            CouponTestState::$orders[$idOrder] = ['id' => $idOrder, 'reference' => $reference, 'total_paid' => $total, 'cart_rules' => $cartRules];
+            CouponTestState::$orders[$idOrder] = ['id' => $idOrder, 'reference' => $reference, 'total_paid' => $total, 'total_products_wt' => $products, 'cart_rules' => $cartRules];
             CouponTestState::$orders['cart:' . $idCart] = ['id' => $idOrder];
         }
         public function getCartRules(): array { return CouponTestState::$orders[$this->id]['cart_rules'] ?? []; }
