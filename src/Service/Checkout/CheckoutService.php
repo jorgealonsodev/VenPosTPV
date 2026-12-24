@@ -6,6 +6,7 @@ namespace VenPosTPV\Service\Checkout;
 
 use Doctrine\DBAL\Connection;
 use Symfony\Component\Messenger\MessageBusInterface;
+use Symfony\Contracts\HttpClient\Exception\TransportExceptionInterface;
 use VenPosTPV\Service\Session\SessionValue;
 use VenPosTPV\Message\PrintTicketMessage;
 use VenPosTPV\Service\Cart\CartService;
@@ -15,6 +16,7 @@ use VenPosTPV\Service\Catalog\CatalogPriceResolver;
 use VenPosTPV\Service\Catalog\Exception\ProductNotInCatalogException;
 use VenPosTPV\Service\Checkout\Exception\CheckoutException;
 use VenPosTPV\Service\Transfer\TransferPayments;
+use VenPosTPV\Service\Coupon\CouponLineShares;
 use VenPosTPV\Service\Coupon\CouponRejectionReason;
 use VenPosTPV\Service\Coupon\VoucherBalance;
 use VenPosTPV\Service\Coupon\IssuedCouponStore;
@@ -53,6 +55,9 @@ use VenPosTPV\Service\Sync\OutboxSyncTrigger;
  */
 class CheckoutService
 {
+    /** What TPV Connect 0.7.0 to 0.9.0 answers for a coupon on a ticket with a free item. */
+    private const MODULE_REFUSES_FREE_ITEM = 'A coupon cannot be used with a free item';
+
     private const PRICE_TOLERANCE = 0.02;
     private const TOTAL_TOLERANCE = 0.02;
 
@@ -82,22 +87,6 @@ class CheckoutService
     private function customerDirectory(): CustomerDirectory
     {
         return $this->customers ?? new CustomerDirectory($this->conn);
-    }
-
-    /**
-     * articulo-libre.md, A9: PrestaShop cart rules could apply to or exclude the
-     * generic product in ways the ticket cannot match.
-     *
-     * @param array<string, mixed> $cartData
-     */
-    private function assertNoFreeItemWithCoupon(array $cartData): void
-    {
-        $lines = $cartData['lines'] ?? $cartData['items'] ?? [];
-        foreach (is_array($lines) ? $lines : [] as $line) {
-            if (is_array($line) && array_key_exists('free_item', $line) && $line['free_item'] !== false) {
-                throw CheckoutException::freeItemInvalid('No se puede usar un cupón con un artículo libre');
-            }
-        }
     }
 
     /**
@@ -159,7 +148,6 @@ class CheckoutService
         }
         $this->assertMethodEnabled($paymentMethod, array_key_exists('coupon', $cartData));
         if (array_key_exists('coupon', $cartData)) {
-            $this->assertNoFreeItemWithCoupon($cartData);
             if ($exchangeCredit > 0) {
                 throw CheckoutException::psValidationFailed('Coupons cannot be used in an exchange');
             }
@@ -382,6 +370,24 @@ class CheckoutService
      */
     private function orderPayload(array $lines, array $customer, string $paymentMethod, float $amountTendered): array
     {
+        return [
+            'products' => self::orderProducts($lines),
+            'id_customer' => $customer['ps_customer_id'],
+            'id_currency' => 1,
+            'id_shop' => (SessionValue::int('shop_id') ?? 1),
+            'payment_method' => $paymentMethod,
+            'amount_tendered' => $amountTendered,
+            'notes' => '',
+        ] + ($customer['local_id'] !== null ? ['_customer_local_id' => $customer['local_id']] : []);
+    }
+
+    /**
+     * @param array<int, array<string, mixed>> $lines
+     *
+     * @return list<array<string, mixed>>
+     */
+    private static function orderProducts(array $lines): array
+    {
         $products = [];
         foreach ($lines as $line) {
             $product = [
@@ -398,15 +404,7 @@ class CheckoutService
             $products[] = $product;
         }
 
-        return [
-            'products' => $products,
-            'id_customer' => $customer['ps_customer_id'],
-            'id_currency' => 1,
-            'id_shop' => (SessionValue::int('shop_id') ?? 1),
-            'payment_method' => $paymentMethod,
-            'amount_tendered' => $amountTendered,
-            'notes' => '',
-        ] + ($customer['local_id'] !== null ? ['_customer_local_id' => $customer['local_id']] : []);
+        return $products;
     }
 
     /**
@@ -422,7 +420,6 @@ class CheckoutService
         $this->assertCouponCheckoutEnabled();
         $this->cashSessionService->requireOpenSession($userId);
         $this->assertNoManualDiscountWithCoupon($cartData);
-        $this->assertNoFreeItemWithCoupon($cartData);
 
         $code = trim($couponCode);
         if ($code === '') {
@@ -440,8 +437,12 @@ class CheckoutService
         $payload['coupon_code'] = $code;
 
         try {
-            $preview = $this->client->previewCoupon($payload);
+            $preview = $this->requestCouponPreview($payload);
         } catch (CheckoutException $e) {
+            $reason = CouponRejectionReason::ofModule($e->couponRejectionDetails());
+            if ($reason !== null) {
+                throw CheckoutException::couponRejectedBecause($reason, $e);
+            }
             // The module only says "rejected": tell the cashier why (used, expired…).
             if ($e->isCouponRejected() && $this->couponRejection !== null) {
                 throw CheckoutException::couponRejectedBecause($this->couponRejection->explain($code), $e);
@@ -452,6 +453,18 @@ class CheckoutService
             || !$this->sameTotal((float) $preview['before_discount_total'] - (float) $preview['discount_amount'], (float) $preview['total_paid'])) {
             throw CheckoutException::psValidationFailed('Coupon preview total does not match the local catalog');
         }
+        if (round((float) $preview['discount_amount'], 2) <= 0
+            && ($this->client->verifyCouponQuote($preview['quote'])['free_shipping'] ?? false) !== true) {
+            // A module before 0.10.0 accepts it, and the ticket would show a coupon that did nothing.
+            throw CheckoutException::couponRejectedBecause(CouponRejectionReason::NO_DISCOUNT);
+        }
+        if (self::hasFreeItem($payload['products'])) {
+            // Checked before the cashier takes any money: the sale is booked with it.
+            $quote = $this->client->verifyCouponQuote($preview['quote']);
+            if (CouponLineShares::of($quote['lines'] ?? null, $payload['products'], (float) $preview['total_paid']) === null) {
+                throw CheckoutException::couponWithFreeItemUnsupported();
+            }
+        }
         // An amount voucher: its balance, what this sale uses and the rest kept in a new one.
         $voucher = $this->voucherBalance?->forSale($code, (float) $preview['discount_amount']);
         if ($voucher !== null) {
@@ -459,6 +472,76 @@ class CheckoutService
         }
 
         return $preview;
+    }
+
+    /** @param array<int, mixed> $products */
+    private static function hasFreeItem(array $products): bool
+    {
+        return array_filter($products, FreeItemLine::isFree(...)) !== [];
+    }
+
+    /**
+     * The free item lines need the shop's generic products now, unlike an ordinary
+     * sale, which waits for them in the outbox: they are set up here when they are
+     * missing, or once more when the shop no longer knows the stored ones.
+     *
+     * @param array<string, mixed> $payload its free lines without PrestaShop product; they get it here
+     *
+     * @return array<string, mixed>
+     */
+    private function requestCouponPreview(array &$payload): array
+    {
+        if (!self::hasFreeItem($payload['products'])) {
+            return $this->client->previewCoupon($payload);
+        }
+
+        $store = $this->freeItemSettings ?? new FreeItemSettingsStore($this->conn);
+        $typed = $payload['products'];
+        for ($again = false; ; $again = true) {
+            $payload['products'] = $store->withPsProducts($typed) ?? $this->setUpFreeItems($store, $typed);
+            try {
+                return $this->client->previewCoupon($payload);
+            } catch (CheckoutException $e) {
+                if (!$e->isCouponRejected()) {
+                    throw $e;
+                }
+                if (str_contains($e->couponRejectionDetails(), self::MODULE_REFUSES_FREE_ITEM)) {
+                    throw CheckoutException::couponWithFreeItemUnsupported($e);
+                }
+                if (FreeItemLine::genericProductRefusal($e->couponRejectionDetails(), $payload['products']) === null) {
+                    throw $e;
+                }
+                if ($again) {
+                    throw self::freeItemsNotReady($e);
+                }
+                $store->forgetPsProducts();
+            }
+        }
+    }
+
+    /**
+     * @param array<int, mixed> $products
+     *
+     * @return array<int, mixed>
+     */
+    private function setUpFreeItems(FreeItemSettingsStore $store, array $products): array
+    {
+        try {
+            (new FreeItemSetupService($this->client, $store))->run();
+        } catch (\RuntimeException $e) {
+            if ($e->getPrevious() instanceof TransportExceptionInterface) {
+                throw CheckoutException::couponOffline($e);
+            }
+            // Another rate may be the one that failed.
+            return $store->withPsProducts($products) ?? throw self::freeItemsNotReady($e);
+        }
+
+        return $store->withPsProducts($products) ?? throw self::freeItemsNotReady();
+    }
+
+    private static function freeItemsNotReady(?\Throwable $previous = null): CheckoutException
+    {
+        return new CheckoutException('El artículo libre todavía no está preparado en la tienda: no se puede aplicar el cupón. Puedes cobrar sin él.', 422, $previous);
     }
 
     /**
@@ -493,6 +576,8 @@ class CheckoutService
         $cashContext = $this->cashSessionService->requireOpenSession($userId);
 
         $payload = $this->couponPayload($lines, $cartData, $paymentMethod);
+        // With other products than the previewed ones the quote does not match: refused below.
+        $payload['products'] = ($this->freeItemSettings ?? new FreeItemSettingsStore($this->conn))->withPsProducts($payload['products']) ?? $payload['products'];
         $quote = $this->client->verifyCouponQuote($coupon['quote']);
         $this->assertCouponQuoteMatchesLocal($quote, $coupon, $payload, $pricing['total']);
         // The signed module quote resolves anonymous customer 0 to the native
@@ -502,6 +587,11 @@ class CheckoutService
             $payload['id_customer'] = (int) $quote['customer_id'];
         }
         $payable = round((float) $quote['total_paid'], 2);
+        $paidPerLine = null;
+        if (self::hasFreeItem($payload['products'])) {
+            $paidPerLine = CouponLineShares::of($quote['lines'] ?? null, $payload['products'], $payable)
+                ?? throw CheckoutException::psValidationFailed('Coupon quote does not match the current cart; validate it again');
+        }
         [$cashCollected, $cardCollected, $changeDue] = $this->resolveCouponTender($paymentMethod, $amountTendered, $cartData, $payable);
 
         $payload['operation'] = 'order';
@@ -524,12 +614,12 @@ class CheckoutService
         $alreadyRecorded = false;
         try {
             $leftover = is_array($psResponse['leftover_voucher'] ?? null) ? $psResponse['leftover_voucher'] : null;
-            $alreadyRecorded = $this->withCouponOrderLock($psOrderId, function () use ($psOrderId, $userId, $reference, $payable, $paymentMethod, $amountTendered, $changeDue, $cashContext, $lines, $quote, $cashCollected, $cardCollected, $requestId, $leftover): bool {
+            $alreadyRecorded = $this->withCouponOrderLock($psOrderId, function () use ($psOrderId, $userId, $reference, $payable, $paymentMethod, $amountTendered, $changeDue, $cashContext, $lines, $quote, $cashCollected, $cardCollected, $requestId, $leftover, $paidPerLine): bool {
                 // CashSessionService and this service share the configured TPV
                 // DBAL connection. Its public mutation helper correctly rejects
                 // nested transactions, so keep these three local writes on the
                 // same connection and transaction here.
-                return $this->conn->transactional(function () use ($psOrderId, $userId, $reference, $payable, $paymentMethod, $amountTendered, $changeDue, $cashContext, $lines, $quote, $cashCollected, $cardCollected, $requestId, $leftover): bool {
+                return $this->conn->transactional(function () use ($psOrderId, $userId, $reference, $payable, $paymentMethod, $amountTendered, $changeDue, $cashContext, $lines, $quote, $cashCollected, $cardCollected, $requestId, $leftover, $paidPerLine): bool {
                     if ($this->conn->fetchOne('SELECT 1 FROM order_meta WHERE ps_order_id = ?', [$psOrderId]) !== false) {
                         return true;
                     }
@@ -544,7 +634,7 @@ class CheckoutService
                         'payable' => $payable,
                         'cash_collected' => $cashCollected,
                         'card_collected' => $cardCollected,
-                    ], self::tender($paymentMethod, $cashCollected, $cardCollected), true, $requestId, $leftoverBreakdown);
+                    ], self::tender($paymentMethod, $cashCollected, $cardCollected), true, $requestId, $leftoverBreakdown, null, $paidPerLine);
                     if ($cashCollected > 0) {
                         $this->insertCouponCashMovement($cashContext, $userId, $cashCollected, $psOrderId);
                     }
@@ -719,15 +809,6 @@ class CheckoutService
     /** @param array<int, array<string,mixed>> $lines @param array<string,mixed> $cartData @return array<string,mixed> */
     private function couponPayload(array $lines, array $cartData, string $paymentMethod): array
     {
-        $products = [];
-        foreach ($lines as $line) {
-            $products[] = [
-                'id_product' => (int) ($line['product_id'] ?? $line['id'] ?? 0),
-                'id_product_attribute' => (int) ($line['id_product_attribute'] ?? 0),
-                'quantity' => (int) ($line['qty'] ?? $line['quantity'] ?? 1),
-                'price' => (float) ($line['price'] ?? 0),
-            ];
-        }
         $customer = $this->customerDirectory()->resolveForSale($cartData['customer'] ?? null);
         if ($customer['local_id'] !== null) {
             // PrestaShop validates the coupon for a customer it must already know.
@@ -736,7 +817,7 @@ class CheckoutService
         $idCustomer = $customer['ps_customer_id'];
 
         return [
-            'products' => $products,
+            'products' => self::orderProducts($lines),
             'id_customer' => $idCustomer,
             'id_currency' => 1,
             'id_shop' => (SessionValue::int('shop_id') ?? 1),
@@ -1098,6 +1179,7 @@ class CheckoutService
 
     /**
      * @param array<int, array<string, mixed>> $lines
+     * @param array<int, float>|null $paidPerLine what each line paid (CouponLineShares); null: the total spread over the lines
      *
      * @throws CheckoutException
      */
@@ -1117,6 +1199,7 @@ class CheckoutService
         ?string $requestId = null,
         ?array $leftoverVoucher = null,
         ?array $ticketDiscount = null,
+        ?array $paidPerLine = null,
     ): int {
         try {
             $breakdownLines = [];
@@ -1138,7 +1221,7 @@ class CheckoutService
 
             // What the customer actually paid per line: line discounts, then the cart
             // discount or coupon spread proportionally. Refunds return exactly this.
-            foreach (Prorate::shares($netTotals, $total) as $index => $paid) {
+            foreach ($paidPerLine ?? Prorate::shares($netTotals, $total) as $index => $paid) {
                 $breakdownLines[$index]['paid_total'] = $paid;
                 if (FreeItemLine::isFree($lines[$index])) {
                     // A free item keeps the rate typed at the till and its VAT on what was paid.

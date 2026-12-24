@@ -257,6 +257,105 @@ final class CouponCheckoutTest extends TestCase
         self::assertSame(1, \CouponTestState::$ordersCreated);
     }
 
+    /** PrestaShop's per-rule figure and the order total are two calculations: 4.99 and 5.00 for one coupon. */
+    public function test_a_rule_value_a_cent_away_from_the_discount_is_redeemed_and_replayed(): void
+    {
+        foreach ([9.99, 10.01] as $i => $valueReal) {
+            $this->rule('SAVE10', ['value_real' => $valueReal]);
+            $checkout = new CouponCheckout(self::SECRET, \Context::getContext());
+            $preview = $checkout->preview($this->payload('SAVE10'));
+            self::assertSame([100.0, 10.0, 90.0], [$preview['before_discount_total'], $preview['discount_amount'], $preview['total_paid']]);
+            $request = $this->couponOrderRequest($preview, 'SAVE10');
+
+            $first = $checkout->redeem($request, static function (\Cart $cart, float $total) use ($i): array {
+                // The order records a third figure, the sum of its lines' discounts.
+                \Order::record($cart->id, 55 + $i, $total, 'ORD55', [['id_cart_rule' => 7, 'value' => 10.004]]);
+                return ['order_id' => 55 + $i, 'reference' => 'ORD55'];
+            });
+
+            self::assertSame(90.0, $first['total_paid']);
+            self::assertSame($first, $checkout->redeem($request, static fn (): array => self::fail('Must not create a second order')));
+        }
+    }
+
+    public function test_a_discount_changed_after_the_preview_is_refused(): void
+    {
+        foreach ([['reduction' => 10.01], ['reduction' => 9.0], ['value_real' => 9.99]] as $change) {
+            $this->rule('SAVE10');
+            $checkout = new CouponCheckout(self::SECRET, \Context::getContext());
+            $request = $this->couponOrderRequest($checkout->preview($this->payload('SAVE10')), 'SAVE10');
+            $this->rule('SAVE10', $change);
+
+            try {
+                $checkout->redeem($request, static fn (): array => self::fail('Must not create an order'));
+                self::fail('Expected a refusal');
+            } catch (CouponCheckoutException $exception) {
+                self::assertSame(422, $exception->getHttpStatus());
+            }
+        }
+    }
+
+    public function test_replay_rejects_an_order_with_another_price_before_the_discount(): void
+    {
+        $this->rule('SAVE10');
+        $checkout = new CouponCheckout(self::SECRET, \Context::getContext());
+        $preview = $checkout->preview($this->payload('SAVE10'));
+        \Order::record($preview['cart_id'], 77, 90.0, 'ORD77', [['id_cart_rule' => 7, 'value' => 20.0]], 110.0);
+
+        $this->expectException(CouponCheckoutException::class);
+        $checkout->redeem($this->couponOrderRequest($preview, 'SAVE10'), static fn (): array => self::fail('Must not create an order'));
+    }
+
+    public function test_a_coupon_that_discounts_nothing_is_refused_at_the_preview(): void
+    {
+        // A fixed amount for a product that is not here: the rule says 4 €, the cart total does not change.
+        foreach ([0.0, 4.0] as $valueReal) {
+            $this->rule('SAVE10', ['reduction' => 0.0, 'value_real' => $valueReal]);
+            try {
+                (new CouponCheckout(self::SECRET, \Context::getContext()))->preview($this->payload('SAVE10'));
+                self::fail('Expected a refusal');
+            } catch (CouponCheckoutException $exception) {
+                self::assertSame([422, 'Coupon discounts nothing on this order'], [$exception->getHttpStatus(), $exception->getMessage()]);
+            }
+        }
+    }
+
+    /** products 172.34 less discount 172.35 without VAT: PrestaShop refuses to save an order of -0.01. */
+    public function test_a_voucher_that_leaves_the_order_below_zero_without_vat_is_refused_at_the_preview(): void
+    {
+        $checkout = new CouponCheckout(self::SECRET, \Context::getContext());
+        $this->rule('SAVE10', ['reduction' => 100.0]);
+        self::assertSame(0.0, $checkout->preview($this->payload('SAVE10'))['total_paid']);
+
+        \CouponTestState::$netTotal = -0.01;
+        $this->expectExceptionObject(new CouponCheckoutException('Coupon leaves a negative order total'));
+        $checkout->preview($this->payload('SAVE10'));
+    }
+
+    public function test_a_gift_coupon_is_refused_at_the_preview_and_not_at_the_payment(): void
+    {
+        $this->rule('SAVE10', ['gift' => 2]);
+        $this->expectExceptionObject(new CouponCheckoutException('Coupon adds a gift product'));
+        (new CouponCheckout(self::SECRET, \Context::getContext()))->preview($this->payload('SAVE10'));
+    }
+
+    public function test_a_free_shipping_coupon_is_kept_and_its_quote_says_so(): void
+    {
+        $this->rule('SAVE10', ['reduction' => 0.0, 'free_shipping' => true]);
+        $checkout = new CouponCheckout(self::SECRET, \Context::getContext());
+        $preview = $checkout->preview($this->payload('SAVE10'));
+        $quote = json_decode((string) base64_decode(strtr(explode('.', $preview['quote'])[0], '-_', '+/')), true);
+        self::assertTrue($quote['free_shipping']);
+
+        $request = $this->couponOrderRequest($preview, 'SAVE10');
+        $first = $checkout->redeem($request, static function (\Cart $cart, float $total): array {
+            // PrestaShop leaves a rule worth nothing out of the order.
+            \Order::record($cart->id, 55, $total, 'ORD55');
+            return ['order_id' => 55, 'reference' => 'ORD55'];
+        });
+        self::assertSame($first, $checkout->redeem($request, static fn (): array => self::fail('Must not create a second order')));
+    }
+
     private function rule(string $code, array $overrides = []): void
     {
         \CouponTestState::$rules[$code] = $overrides + [

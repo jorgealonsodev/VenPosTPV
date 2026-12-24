@@ -1,5 +1,17 @@
 # Changelog
 
+## 0.10.0
+
+- Coupons and vouchers on tickets with free items, alone or with catalog lines. `POST /module/tpvconnect/orders` accepts free item lines with `operation: coupon_preview` and with `coupon`; earlier versions answer `422 {"details": {"coupon": "A coupon cannot be used with a free item"}}`, which is how the TPV tells them apart. PrestaShop's own cart rules decide the discount, and the free item counts as any other line.
+- The signed quote of a cart with free items carries two more fields: `free_items` (product, slot, price and VAT rate of each one; redeeming with others is refused) and `lines` (`id_product`, `id_product_attribute`, `quantity` and `paid`, what the line pays with VAT after the cart rules). The quote of a cart without free items has not changed.
+- The price of a free item exists only while the request that needs it runs. Preview and redemption each set it and delete it, so an abandoned preview leaves no sellable hidden product. It now also has an end date 15 minutes later, for a request that dies; those rows are deleted on the next free item order.
+- The hidden generic products are in no category any more (they were in «Inicio»), so a coupon limited to categories never reaches a free item.
+- A repeated request for an order that exists gives its free item lines their concept, for ticket references and for coupons: they kept the generic name when the first request died after creating the order. If that fails, the order is still returned and the shop's log says so.
+- Fixed: some valid coupons were always refused at the payment with «Coupon discount changed; request a new preview», on any ticket. The module compared the discount of the cart with the rule's own value, which PrestaShop works out another way and may be a cent apart. Each figure is now only compared with itself (docs/tpvconnect-coupons.md); a discount that really changes after the preview is still refused.
+- Fixed, for the same reason: sending a coupon order again after a lost answer could be refused («Existing order coupon lineage does not match preview») although the order existed.
+- A coupon that discounts nothing on the ticket is refused at the preview (`Coupon discounts nothing on this order`), except free shipping coupons, whose quote carries `free_shipping: true`. So is a coupon with a gift product (`Coupon adds a gift product`), which always failed at the payment, and a coupon that pays the whole ticket and leaves PrestaShop's total without VAT at -0.01 (`Coupon leaves a negative order total`), an order PrestaShop cannot save.
+- Upgrade script `upgrade-0.10.0.php`: takes the existing generic products out of every category and deletes the per-cart prices earlier versions left behind. Nothing to do by hand.
+
 ## 0.9.0
 
 - Shop copy of the TPV's fiscal journal. New endpoint `POST /module/tpvconnect/journal` (HMAC like the others, its own rate-limit bucket per IP, 60 per minute, so a backlog of uploads never takes the requests the till's orders need; body up to 1 MiB, `413` beyond):

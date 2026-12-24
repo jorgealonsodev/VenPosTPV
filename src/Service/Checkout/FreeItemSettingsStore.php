@@ -141,6 +141,39 @@ class FreeItemSettingsStore
     }
 
     /**
+     * Gives each free item line the generic product of its VAT rate and the
+     * combination of its slot, read now from the setup (tpv:free-item:setup), so a
+     * sale made before the setup is uploaded unchanged once it exists. Other lines
+     * are returned as they are.
+     *
+     * @param mixed $products the products of an order request
+     *
+     * @return mixed null when a free line's rate or slot is not set up
+     */
+    public function withPsProducts(mixed $products): mixed
+    {
+        if (!\is_array($products)) {
+            return $products;
+        }
+        $generic = null;
+        foreach ($products as $index => $product) {
+            if (!FreeItemLine::isFree($product)) {
+                continue;
+            }
+            $generic ??= $this->loadPsProducts();
+            $entry = is_numeric($product['vat_rate'] ?? null) ? ($generic[self::rateKey((float) $product['vat_rate'])] ?? null) : null;
+            $combination = $entry['slots'][(int) ($product['slot'] ?? 0)] ?? null;
+            if ($combination === null) {
+                return null;
+            }
+            $products[$index]['id_product'] = $entry['id_product'];
+            $products[$index]['id_product_attribute'] = $combination;
+        }
+
+        return $products;
+    }
+
+    /**
      * Stores the products of these rates; the ones of any other rate are kept.
      *
      * @param array<string, array{id_product: int, slots: array<int|string, int>}> $map

@@ -14,12 +14,18 @@ final class CheckoutException extends RuntimeException
 
     private bool $couponOffline = false;
     private bool $couponRejected = false;
+    private string $couponRejectionDetails = '';
 
-    /** The module refused the coupon at preview (used, expired, restricted…); nothing is booked. */
-    public static function couponRejected(): self
+    /**
+     * The module refused the coupon at preview (used, expired, restricted…); nothing is booked.
+     *
+     * @param string $details the module's answer, never shown to the cashier
+     */
+    public static function couponRejected(string $details = ''): self
     {
         $e = self::psValidationFailed('Coupon preview rejected by PS module');
         $e->couponRejected = true;
+        $e->couponRejectionDetails = $details;
 
         return $e;
     }
@@ -27,6 +33,17 @@ final class CheckoutException extends RuntimeException
     public function isCouponRejected(): bool
     {
         return $this->couponRejected;
+    }
+
+    public function couponRejectionDetails(): string
+    {
+        return $this->couponRejectionDetails;
+    }
+
+    /** TPV Connect before 0.10.0 refuses coupons on a ticket with a free item. */
+    public static function couponWithFreeItemUnsupported(?Throwable $previous = null): self
+    {
+        return new self('No se puede usar un cupón con un artículo libre', 422, $previous);
     }
 
     /** The cashier's sentence for a rejected coupon (CouponRejectionReason). */

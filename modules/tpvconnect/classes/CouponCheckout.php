@@ -10,6 +10,8 @@ if (!defined('_PS_VERSION_')) {
     exit;
 }
 
+require_once __DIR__ . '/FreeItemOrderLines.php';
+
 /** A client-safe failure while preparing or redeeming a native cart rule. */
 class CouponCheckoutException extends RuntimeException
 {
@@ -49,7 +51,8 @@ class CouponCheckout
     private const QUOTE_TTL_SECONDS = 300;
     private const LOCK_WAIT_SECONDS = 5;
 
-    public function __construct(private string $secret, private ?Context $context = null)
+    /** @param FreeItemOrderLines|null $freeLines prices and names the free item lines of coupon carts */
+    public function __construct(private string $secret, private ?Context $context = null, private ?FreeItemOrderLines $freeLines = null)
     {
         $this->context ??= Context::getContext();
     }
@@ -106,15 +109,37 @@ class CouponCheckout
             throw new CouponCheckoutException('Coupon code is invalid');
         }
 
-        $cart = $this->buildCart($data);
+        try {
+            return $this->previewCart($data, $code);
+        } finally {
+            $this->freeLines?->releaseCart();
+        }
+    }
+
+    private function previewCart(array $data, string $code): array
+    {
+        $cart = $this->buildCart($data, $this->freeLines);
         $beforeDiscountTotal = $this->grossOrderTotal($cart);
         $rule = $this->validateNativeRule($cart, $code);
         if (!$cart->addCartRule((int) $rule->id)) {
             throw new CouponCheckoutException('Coupon could not be applied');
         }
+        if ((int) $rule->gift_product > 0
+            && $this->cartProductFingerprint($cart->getProducts(true)) !== $this->requestProductFingerprint($data['products'])) {
+            // PrestaShop put the gift in the cart; the till's ticket does not have it.
+            throw new CouponCheckoutException('Coupon adds a gift product');
+        }
 
         $totalPaid = $this->payableOrderTotal($cart);
         $discountAmount = $this->money(max(0, $beforeDiscountTotal - $totalPaid));
+        if ($discountAmount <= 0 && !$rule->free_shipping) {
+            throw new CouponCheckoutException('Coupon discounts nothing on this order');
+        }
+        if ($totalPaid <= 0 && $this->money($cart->getOrderTotal(false, Cart::BOTH, null, null, false)) < 0) {
+            // PrestaShop rounds products and discount without VAT apart: a ticket paid in full
+            // may be left at -0.01, and Order refuses that amount in the middle of the payment.
+            throw new CouponCheckoutException('Coupon leaves a negative order total');
+        }
         $expiresAt = $this->ruleExpiry($rule);
         $quote = [
             'cart_id' => (int) $cart->id,
@@ -131,6 +156,16 @@ class CouponCheckout
             'total_paid' => $totalPaid,
             'expires_at' => time() + self::QUOTE_TTL_SECONDS,
         ];
+        if ($discountAmount <= 0) {
+            // The only coupon worth nothing here that is accepted: the TPV refuses the rest.
+            $quote['free_shipping'] = true;
+        }
+        $freeItems = FreeItemOrderLines::binding($data['products']);
+        if ($freeItems !== []) {
+            // Only with a free item: a catalog quote stays as every TPV knows it.
+            $quote['free_items'] = $freeItems;
+            $quote['lines'] = $this->paidPerLine($cart);
+        }
 
         return [
             'operation' => 'coupon_preview',
@@ -175,6 +210,7 @@ class CouponCheckout
             if (!Validate::isLoadedObject($cart)) {
                 throw new CouponCheckoutException('Preview cart no longer exists');
             }
+            $this->freeLines?->repriceCart((int) $cart->id, $data['products']);
             $this->assertCartMatchesQuote($cart, $data, $quote);
             $this->assertQuotedRuleApplied($cart, $quote);
 
@@ -190,6 +226,7 @@ class CouponCheckout
                     throw new CouponCheckoutException('Existing order total does not match preview');
                 }
                 $this->assertOrderCouponLineage($order, $quote);
+                $this->nameFreeLines((int) $order->id, $data['products']);
                 return [
                     'order_id' => (int) $order->id,
                     'reference' => (string) $order->reference,
@@ -214,12 +251,57 @@ class CouponCheckout
                 throw new RuntimeException('Order creation did not return an order');
             }
             $result['total_paid'] = $totalPaid;
+            $this->nameFreeLines((int) ($result['order_id'] ?? 0), $data['products']);
             return $result;
         } finally {
+            // Before the locks go: a waiting retry prices this same cart.
+            $this->freeLines?->releaseCart();
             foreach (array_reverse($acquiredLocks) as $acquiredLock) {
                 $this->releaseLock($acquiredLock);
             }
         }
+    }
+
+    /**
+     * The order exists and has spent the coupon: a line left with its generic name is
+     * no reason to hide that from the TPV, which would then have a coupon without sale.
+     */
+    private function nameFreeLines(int $idOrder, array $products): void
+    {
+        try {
+            $this->freeLines?->nameOrderLines($idOrder, $products);
+        } catch (Throwable $e) {
+            PrestaShopLogger::addLog(sprintf('TPV Connect: the free item lines of order %d keep their generic name (%s)', $idOrder, get_class($e)), 2);
+        }
+    }
+
+    /**
+     * What each cart line pays once PrestaShop has applied the cart rules, with VAT:
+     * a rule for some products only lowers those, and the TPV must record the same.
+     *
+     * @return list<array{id_product: int, id_product_attribute: int, quantity: int, paid: float}>
+     */
+    private function paidPerLine(Cart $cart): array
+    {
+        $calculator = $cart->newCalculator($cart->getProducts(), $cart->getCartRules(), null);
+        $calculator->processCalculation();
+        // PrestaShop has no public access to the calculated rows.
+        $rows = (function (): iterable {
+            return $this->cartRows;
+        })->call($calculator);
+
+        $lines = [];
+        foreach ($rows as $row) {
+            $product = $row->getRowData();
+            $lines[] = [
+                'id_product' => (int) $product['id_product'],
+                'id_product_attribute' => (int) $product['id_product_attribute'],
+                'quantity' => (int) $product['cart_quantity'],
+                'paid' => round((float) $row->getFinalTotalPrice()->getTaxIncluded(), 6),
+            ];
+        }
+
+        return $lines;
     }
 
     /** Public so isolated tests can make an expired or forged binding. */
@@ -330,7 +412,8 @@ class CouponCheckout
             || (int) ($data['id_customer'] ?? 0) !== $quote['customer_id']
             || (int) ($data['id_shop'] ?? 0) !== $quote['shop_id']
             || (int) ($data['id_currency'] ?? 0) !== $quote['currency_id']
-            || $this->requestProductFingerprint($data['products'] ?? []) !== $quote['products']) {
+            || $this->requestProductFingerprint($data['products'] ?? []) !== $quote['products']
+            || FreeItemOrderLines::binding($data['products'] ?? []) !== ($quote['free_items'] ?? [])) {
             throw new CouponCheckoutException('Coupon quote does not match this order');
         }
     }
@@ -381,6 +464,14 @@ class CouponCheckout
             && (string) $rule->date_from <= $now && (string) $rule->date_to >= $now;
     }
 
+    /**
+     * The cart still has the quoted rules, each with the value it was quoted with.
+     *
+     * That value (Cart::getCartRules) is only compared with itself. PrestaShop works it
+     * out from the whole cart and an average VAT rate, and the order total line by line,
+     * so for one coupon they may be a cent or more apart. What the customer is charged is
+     * checked in redeem(): total before discount and total paid, hence the discount.
+     */
     private function assertQuotedRuleApplied(Cart $cart, array $quote): void
     {
         $cartRules = $this->cartRuleFingerprint($cart);
@@ -389,12 +480,11 @@ class CouponCheckout
         }
 
         foreach ($cartRules as $cartRule) {
-            if ($cartRule['id_cart_rule'] === (int) $quote['coupon_id']
-                && $this->sameMoney($cartRule['value_real'], (float) $quote['discount_amount'])) {
+            if ($cartRule['id_cart_rule'] === (int) $quote['coupon_id']) {
                 return;
             }
         }
-        throw new CouponCheckoutException('Coupon discount changed; request a new preview');
+        throw new CouponCheckoutException('Coupon attachment changed; request a new preview');
     }
 
     private function sameCartRuleFingerprint(array $current, mixed $quoted): bool
@@ -438,23 +528,26 @@ class CouponCheckout
         return $fingerprint;
     }
 
+    /**
+     * An order of this cart was made with the quoted coupon: it carries the quoted
+     * rules, and its total before the discount is the quoted one. redeem() has already
+     * compared the total paid, so the discount is the quoted one too. The value the order
+     * stores per rule is a third figure (the sum of the discounts of its lines) and may
+     * be a cent apart, so it is not compared.
+     */
     private function assertOrderCouponLineage(Order $order, array $quote): void
     {
         if (!method_exists($order, 'getCartRules')) {
             throw new CouponCheckoutException('Existing order coupon lineage is unavailable');
         }
-        $recordedRules = [];
-        foreach ($order->getCartRules() as $cartRule) {
-            if (!isset($cartRule['id_cart_rule'], $cartRule['value'])) {
-                throw new CouponCheckoutException('Existing order coupon lineage is unavailable');
-            }
-            $recordedRules[] = [
-                'id_cart_rule' => (int) $cartRule['id_cart_rule'],
-                'value_real' => $this->money((float) $cartRule['value']),
-            ];
-        }
-        usort($recordedRules, static fn (array $left, array $right): int => $left <=> $right);
-        if (!$this->sameCartRuleFingerprint($recordedRules, $quote['cart_rules'])) {
+        $recorded = array_map(static fn (array $cartRule): int => (int) ($cartRule['id_cart_rule'] ?? 0), $order->getCartRules());
+        $quoted = array_map('intval', array_column($quote['cart_rules'], 'id_cart_rule'));
+        sort($recorded);
+        sort($quoted);
+        // PrestaShop leaves a rule worth nothing (free shipping at the till) out of the order.
+        $withoutValue = $recorded === [] && $this->sameMoney((float) $quote['discount_amount'], 0.0);
+        if (($recorded !== $quoted && !$withoutValue)
+            || !$this->sameMoney((float) $order->total_products_wt, (float) $quote['before_discount_total'])) {
             throw new CouponCheckoutException('Existing order coupon lineage does not match preview');
         }
     }

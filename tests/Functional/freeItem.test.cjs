@@ -207,31 +207,55 @@ function testModalHonoursTheConfiguredMaximum() {
     assert.equal(state.error.value, 'El precio debe estar entre 0,01 € y 50,00 €');
 }
 
-async function testPaymentRefusesACouponWithAFreeItem() {
+function payment(couponPreview) {
     const source = fs.readFileSync(path.join(ROOT, 'components/PaymentModal.js'), 'utf8');
-    let previews = 0;
+    const watchers = [];
     const cart = {
         lines: [{ id: 'line_1', free_item: true, concept: 'Arreglo', name: 'Arreglo', product_id: 0, id_product_attribute: 0, qty: 1, price: 10, vat_rate: 10, discount: 0 }],
         subtotal: 10, discount: null, discount_amount: 0, total: 10, iva: 0.91, customer: { name: 'Consumidor final', default: true },
     };
     const context = {
-        Vue: { ref, computed, watch() {} },
+        Vue: { ref, computed, watch(read, run) { watchers.push(() => run(read())); } },
         useCart: { cart },
         useSession: { session: {}, hydrateCashSession: async () => {} },
-        ApiClient: { couponPreview: async () => { previews += 1; return {}; }, checkout: async () => ({}) },
+        ApiClient: { couponPreview, checkout: async () => ({}) },
         setTimeout(fn) { fn(); return 1; }, clearTimeout() {},
         Number, String, Math, parseFloat, JSON, console, Promise, Error,
     };
     context.globalThis = context;
     vm.runInNewContext(`${source}\nglobalThis.__payment = PaymentModal;`, context, { filename: 'PaymentModal.js' });
     const state = context.__payment.setup({ total: 10 }, { emit() {} });
-
-    assert.equal(state.hasFreeItem.value, true);
     state.method.value = 'voucher';
     state.voucherCode.value = 'VERANO10';
+    return { state, cart, changed: () => watchers.forEach((run) => run()) };
+}
+
+async function testACouponIsPreviewedWithTheFreeLine() {
+    const sent = [];
+    const { state, cart, changed } = payment(async (body) => {
+        sent.push(JSON.parse(JSON.stringify(body)));
+        return { data: { operation: 'coupon_preview', cart_id: 5, coupon: { code: 'VERANO10' }, before_discount_total: 10, discount_amount: 1, total_paid: 9, quote: 'q' } };
+    });
+    await state.applyVoucher();
+    assert.equal(state.voucherError.value, '');
+    assert.equal(sent.length, 1);
+    assert.equal(sent[0].cart_data.lines[0].free_item, true);
+    assert.equal(sent[0].cart_data.lines[0].concept, 'Arreglo');
+    assert.equal(sent[0].cart_data.lines[0].vat_rate, 10);
+    state.voucherTender.value = 'card';
+    assert.equal(state.canConfirm(), true);
+
+    // Another VAT rate at the same price is another sale for PrestaShop.
+    cart.lines[0].vat_rate = 21;
+    changed();
+    assert.equal(state.voucherPreview.value, null);
+    assert.equal(state.canConfirm(), false);
+}
+
+async function testAnOlderModuleRefusalIsShownAndNothingCanBeCharged() {
+    const { state } = payment(async () => { throw new Error('HTTP 422: {"error":"No se puede usar un cupón con un artículo libre","retry":false}'); });
     await state.applyVoucher();
     assert.equal(state.voucherError.value, 'No se puede usar un cupón con un artículo libre');
-    assert.equal(previews, 0);
     assert.equal(state.canConfirm(), false);
 }
 
@@ -245,8 +269,9 @@ async function main() {
     testModalGivesTheLineToACallerThatReceivesItAndLeavesTheCartAlone();
     testModalKeypadTypesIntoTheActiveField();
     testModalHonoursTheConfiguredMaximum();
-    await testPaymentRefusesACouponWithAFreeItem();
-    console.log('freeItem functional harness: 10 passed');
+    await testACouponIsPreviewedWithTheFreeLine();
+    await testAnOlderModuleRefusalIsShownAndNothingCanBeCharged();
+    console.log('freeItem functional harness: 11 passed');
 }
 
 main().catch((error) => {

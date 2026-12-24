@@ -221,4 +221,36 @@ class ReferencedOrderCreatorTest extends TestCase
             $this->assertTrue(class_exists($name) || interface_exists($name), $name . ' is declared');
         }
     }
+
+    public function test_a_replayed_order_is_finished_inside_the_lock_and_a_new_one_is_not(): void
+    {
+        $finished = [];
+        $finish = function (int $orderId) use (&$finished): void {
+            $finished[] = $orderId;
+            $this->gateway->events[] = 'finish';
+        };
+        $data = ['reference' => 'A26000123'];
+
+        $this->creator->create($data, fn (): array => $this->validateOrder(), $finish);
+        self::assertSame([], $finished, 'a new order is finished by its own creation');
+
+        $this->gateway->events = [];
+        self::assertTrue($this->creator->create($data, fn (): array => $this->validateOrder(), $finish)['replayed']);
+        self::assertSame([101], $finished);
+        self::assertSame(['lock:tpvconnect_order_ref_A26000123', 'find:A26000123', 'finish', 'unlock:tpvconnect_order_ref_A26000123'], $this->gateway->events);
+        self::assertSame(1, $this->creates);
+    }
+
+    public function test_a_replayed_order_that_cannot_be_finished_is_still_returned(): void
+    {
+        $data = ['reference' => 'A26000123'];
+        $this->creator->create($data, fn (): array => $this->validateOrder());
+        \PrestaShopLogger::$logs = [];
+
+        $retry = $this->creator->create($data, fn (): array => $this->validateOrder(), static fn () => throw new \RuntimeException('database gone'));
+
+        self::assertSame([101, true], [$retry['order_id'], $retry['replayed']]);
+        self::assertSame(1, $this->creates);
+        self::assertStringContainsString('101', \PrestaShopLogger::$logs[0]['message']);
+    }
 }

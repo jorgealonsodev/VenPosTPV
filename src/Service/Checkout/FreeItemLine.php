@@ -17,6 +17,15 @@ final class FreeItemLine
 
     public const MAX_SLOTS_PER_RATE = 20;
 
+    public const GENERIC_PRODUCT_DELETED = 'Product not found';
+
+    /** What the module answers for a free line whose generic product or slot is not the shop's. */
+    private const GENERIC_PRODUCT_ERRORS = [
+        self::GENERIC_PRODUCT_DELETED,
+        'Not a slot of the generic product of this VAT rate',
+        'No generic free item product for this VAT rate',
+    ];
+
     public static function isFree(mixed $line): bool
     {
         return \is_array($line) && ($line['free_item'] ?? false) === true;
@@ -99,6 +108,28 @@ final class FreeItemLine
         }
 
         return $lines;
+    }
+
+    /**
+     * The GENERIC_PRODUCT_ERRORS answer of PrestaShop for a free item line, whose
+     * product is the generic one of the setup; null when it is about anything else.
+     *
+     * @param string $error    the module's answer, with its details as JSON
+     * @param mixed  $products the products sent, free lines already resolved
+     */
+    public static function genericProductRefusal(string $error, mixed $products): ?string
+    {
+        $pattern = sprintf('/"products\.(\d+)\.(?:id_product|id_product_attribute|vat_rate)":"(%s)"/', implode('|', self::GENERIC_PRODUCT_ERRORS));
+        if (!\is_array($products) || preg_match_all($pattern, $error, $matches, \PREG_SET_ORDER) < 1) {
+            return null;
+        }
+        foreach ($matches as [, $index, $answer]) {
+            if (self::isFree($products[(int) $index] ?? null)) {
+                return $answer;
+            }
+        }
+
+        return null;
     }
 
     private static function concept(mixed $value): string
