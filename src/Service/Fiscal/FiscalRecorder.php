@@ -11,6 +11,7 @@ use Psr\Log\NullLogger;
 use VenPosTPV\Service\Fiscal\Journal\FiscalJournalBehindException;
 use VenPosTPV\Service\Fiscal\Journal\FiscalJournalGuard;
 use VenPosTPV\Service\Fiscal\Journal\FiscalJournalIntents;
+use VenPosTPV\Service\Refund\FreeItemRefundVat;
 
 /**
  * Writes the fiscal record of every issued ticket (F2, simplified invoice), credit
@@ -76,6 +77,7 @@ class FiscalRecorder
         $total = round((float) $refund['total'], 2);
         $rectified = $refund['source_reference'] !== null ? (string) $refund['source_reference'] : null;
         $taxRate = null;
+        $tax = null;
         if ($refund['order_id'] !== null) {
             $sale = $this->connection->fetchAssociative('SELECT reference, payment_breakdown FROM order_meta WHERE id = ?', [(int) $refund['order_id']]);
             if ($sale !== false) {
@@ -86,9 +88,12 @@ class FiscalRecorder
                 if ($saleTotal > 0 && $saleTax >= 0) {
                     $taxRate = $saleTax / $saleTotal;
                 }
+                if (\is_array($breakdown) && \is_array($breakdown['lines'] ?? null)) {
+                    $tax = FreeItemRefundVat::of($this->connection, $refundId, (int) $refund['order_id'], array_values($breakdown['lines']));
+                }
             }
         }
-        $tax = $taxRate !== null ? $total * $taxRate : $total * self::ASSUMED_TAX_RATE / (1 + self::ASSUMED_TAX_RATE);
+        $tax ??= $taxRate !== null ? $total * $taxRate : $total * self::ASSUMED_TAX_RATE / (1 + self::ASSUMED_TAX_RATE);
 
         $this->append([
             'invoice_type' => self::CREDIT_NOTE,

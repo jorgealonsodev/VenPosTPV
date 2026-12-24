@@ -86,10 +86,15 @@ PrestaShop calcula el IVA de cada línea con la regla de impuestos del producto 
 Alternativa descartada: subir el pedido sin esas líneas y anotarlas en un mensaje. El total y el IVA del pedido no cuadrarían con el ticket y no se podría devolver la línea en PrestaShop (ver P1).
 
 ### A6 — Devoluciones y cambios
-1. Un artículo libre se devuelve con ticket como cualquier línea, por su `paid_total` proporcional (`RefundService::planLines`, `RefundService.php:1255-1320`). Hay que aceptar `product_id = 0` cuando la línea tiene `free_item` (hoy da «recorded before refunds were supported», `:1293`).
-2. `restock` se fuerza a `false` en la línea libre, aunque el navegador pida reponer.
-3. El abono se sube a PrestaShop sobre el `order_detail` del hueco (producto genérico + combinación), así el emparejamiento de `RefundProcessor::matchLines` sigue funcionando.
-4. La cuota del abono: hasta que exista el IVA por línea (F5), `recordCreditNote` usa el tipo medio de la venta (`FiscalRecorder.php:72-84`). Con tipos mezclados (p. ej. un libre al 4 % y ropa al 21 %) la cuota del abono parcial sería inexacta. Por eso **A6.4 depende de F5**: el abono debe sumar la cuota de las líneas devueltas. Ver P5.
+Hecho en el TPV, sin cambios en el módulo (usa `orderlookup`, 0.5.0, y `refunds`) ni migración.
+
+1. Un artículo libre se devuelve con ticket como cualquier línea, entero o por unidades, por su `paid_total` proporcional (`RefundService::planLines`). Se acepta `product_id = 0` solo cuando la línea tiene `free_item`; el aviso «Venta anterior a las devoluciones» queda para las ventas sin `paid_total` o sin producto y sin `free_item`.
+2. `restock` se fuerza a `false` en la línea libre, aunque el navegador pida reponer; la pantalla no muestra «Reponer stock» en ella. `refund_line` la guarda con `product_id = 0` y el concepto en `name`, que es por lo que la agrupa el informe por producto.
+3. El abono se sube a PrestaShop sobre el `order_detail` del hueco (producto genérico + combinación). El outbox guarda `free_item` y `line_index`; al enviarlo, `OutboxSync` lee las líneas reales del pedido (`POST /module/tpvconnect/orderlookup`) y `FreeItemOrderLines` busca la suya:
+   - por los ids actuales de su tipo de IVA y su hueco, si el pedido tiene esa línea (PrestaShop no reutiliza ids);
+   - si los genéricos se volvieron a crear después de la venta, por concepto, cantidad y precio; las líneas iguales del mismo IVA se distinguen por el orden de los huecos;
+   - si no se puede identificar (p. ej. mismo concepto, cantidad y precio a dos tipos de IVA, o la línea ya no está en el pedido), la fila es una **incidencia** y no se envía ningún abono. Si la tienda no responde, se reintenta.
+4. La cuota del abono: en una venta con varios tipos de IVA, si se devuelve un artículo libre, `recordCreditNote` suma la cuota de cada línea devuelta a su tipo (`FreeItemRefundVat`, con los tipos de `sale_line`). Las devoluciones solo de catálogo siguen con el tipo medio de la venta.
 5. Devolución **sin ticket** de un artículo libre: no se admite (no hay precio de catálogo, `planNoTicketLines` usa `CatalogPriceResolver`).
 6. Cambios (`ExchangeService`): un artículo libre puede ser parte de lo devuelto (regla A6.1) o de lo nuevo (pasa por `quoteCart`/`createOrder`, regla A2).
 

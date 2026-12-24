@@ -1,0 +1,35 @@
+# Free item parity
+
+Objective: a free item ("artículo libre") works in a sale like any catalog line. Branches: `fix/free-item-refund` (T1), `feat/free-item-settings` (T2), later ones from `main`.
+Delivery: one branch per task, T1 deployed first. Runner: PHPUnit with `.runtime/php-8.5.12/bin`, `node` for `tests/Functional/*.test.cjs`, module tests in `modules/tpvconnect/tests`.
+
+## Specs
+- S1: «mi clienta, me dice que intento hacer una devolucion y cuando metio el ticket, dice que no seja seleccionar». A free item line can be refunded with its ticket, full or partial, and returned in an exchange; never restocked; the PrestaShop slip goes to its exact order line; the credit note uses its VAT rate. «Venta anterior a las devoluciones: no se puede devolver desde el TPV» stays only for sales that lack the data.
+- S2: «hay que tratar un articulo libre como otro cualquiera a la hora de una venta, debe tener la misma fucionalidad». Covers S3-S8.
+- S3: a free item can be a new item of an exchange from the screen; two free lines never collide.
+- S4: max price, VAT rates, enabled and role of free items can be changed in Ajustes. Removing a rate keeps its generic product ids, so pending sales and refunds of that rate still resolve.
+- S5: the «Artículo libre» button recovers from a failed settings load without a page reload.
+- S6: an upload refused with «Not a slot…» or «No generic free item product…» triggers the automatic setup and a retry, like «Product not found».
+- S7: the «Por producto» report groups concepts that differ only in capitals in one row, sales and refunds alike.
+- S8: vouchers and coupons can be used on a ticket with free items, with TPV and PrestaShop totals and VAT matching to the cent. Needs the module redeployed and a trial on a test PrestaShop 9.2 first.
+- S9: when the module replays an order that was created but not renamed, its free lines take their concept (ships with the S8 module).
+- S10: the credit note of a sale with several VAT rates uses the rate of each returned line, catalog lines included, in the fiscal record and on paper. Credit notes already issued are never changed; sales without per-line VAT keep the average.
+
+Out: stock, barcode, labels (no catalog product); 20 lines per rate; category stays «Sin categoría» (docs/prd/informes-ventas.md).
+
+## Tasks
+- [ ] T1 S1 — delegated; code 5e01171, verified (PASS after the script version fix); deploy in progress
+- [ ] T2 S4, S5, S7 — delegated, parallel with T1 (disjoint files, own worktree), in progress
+- [ ] T3 S3, S6 — after T1 (shares RefundScreen.js and OutboxSync.php)
+- [ ] T4 S8, S9 — after T1 (shares CheckoutService.php and the module)
+- [ ] T5 S10 — after T1 is deployed, own branch and commit (fiscal)
+
+## Log
+- L1 (2026-12-24) User: «mi clienta, me dice que intento hacer una devolucion y cuando metio el ticket, dice que no seja seleccionar [Image #1] [Image #2] mira ver que pasa». Order 18842, ticket A26001529, line «KRAKEN L NAVY».
+- L2 (2026-12-24) Offered to implement S1 and deploy it to production; user: «si».
+- L3 (2026-12-24) User: «hay que tratar un articulo libre como otro cualquiera a la hora de una venta, debe tener la misma fucionalidad, revisa y hay algo mas qeu no funcione con ellos». Read-only audit on 0b607bb found S3-S9.
+- L4 (2026-12-24) Asked whether to allow vouchers with free items (module update in the real shop after a PrestaShop 9.2 trial, recommended); user: «haz lo que consideres mas optimo». Taken: do it, as a separate delivery after T1.
+- L5 (2026-12-24) T1 written: RED 13/15 on the base, GREEN 15/15; full PHPUnit 2321 tests, only the 3 base failures; 70 JS files and 253 module tests pass. Not tried on a real PrestaShop. Printed credit note VAT (TicketDataResolver) added to the scope of T1, in progress; independent verification pending.
+- L6 (2026-12-24) Told the user that catalog-only refunds of mixed-rate sales use the average VAT and should be reviewed apart; user: «haz lo que consideres mas optimo». Taken: S10/T5, after T1.
+- L7 (2026-12-24) The 3 failures of the base suite only needed a MySQL container to run `mysqldump` in. With a throwaway mysql:8.0 and `TPV_TEST_MYSQL_CONTAINER` set to its name, the backup, journal reset and journal guard tests pass (8 tests, 134 assertions). Set that variable in every later full run.
+- L8 (2026-12-24) Independent verification of 5e01171: S1 behavior PASS against the real module code on a fake shop, 0 differences in 137 lines of catalog, online, no-ticket and exchange refunds. Blocker: `templates/pos.html.twig` kept the old `?v=` of RefundScreen.js, so the till could keep the old screen; fixed. The test cleanup now restores the fiscal chain head. Deploy order: new classes, then OutboxSync, FiscalRecorder, TicketDataResolver, RefundService, rotate `var/cache/prod`, then RefundScreen.js and the template.

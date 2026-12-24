@@ -86,6 +86,31 @@ async function testRequestCarriesOnlyIndexesQuantitiesRestockReasonAndConfirmati
     assert.match(emitted.at(-1)[1], /24\.18 €/);
 }
 
+async function testAFreeItemCanBeRefundedAndNeverOffersRestock() {
+    const calls = [];
+    const { state } = load(async (id, request) => { calls.push([id, request]); return { data: { refunded_amount: 20, cash_amount: 20 } }; });
+    state.selectOrder({
+        ps_order_id: 18842, reference: 'A26001529', payment_method: 'cash', tender: { cash: 20, card: 0 },
+        lines: [
+            { free_item: true, name: 'KRAKEN L NAVY', product_id: 0, id_product_attribute: 0, qty: 1, paid_total: 20, vat_rate: 21, refundable_qty: 1 },
+            { free_item: true, name: 'Sin importe', product_id: 0, qty: 1 },
+            { name: 'Sin producto', product_id: 0, qty: 1, paid_total: 5 },
+        ],
+    });
+    assert.deepEqual(state.selectedLines.value.map((l) => l.refundable_ok).join(), 'true,false,false', 'only a sale without the data is refused');
+    state.toggleLine(0);
+    assert.equal(state.selectedLines.value[0].checked, true);
+    state.setReason('size');
+    assert.equal(state.selectedLines.value[0].restock, false, 'choosing a reason does not turn restock on');
+    assert.equal(state.validationError(), '');
+    assert.equal(state.buildExchangeRequest().return_lines[0].restock, false);
+    await state.confirmRefund();
+    assert.deepEqual(JSON.parse(JSON.stringify(calls[0][1].lines)), [{ line_index: 0, quantity: 1, restock: false }]);
+
+    const source = fs.readFileSync(path.resolve(__dirname, '../../public/assets/js/components/RefundScreen.js'), 'utf8');
+    assert.match(source, /<button v-if="!line\.free_item" class="tpv-toggle"[^>]*:aria-checked="line\.restock/, 'the restock switch is hidden on a free item');
+}
+
 async function testOtherReasonNeedsTextAndQuantityIsCappedAtRefundable() {
     const { state } = load(async () => ({ data: {} }));
     state.selectOrder({ ...ORDER, tender: { cash: 60, card: 0 } });
@@ -976,6 +1001,7 @@ async function testTicketListNamesASaleNotUploadedYetByItsTicketCode() {
     await testEnterInTheSearchBoxAcceptsAPastedQrPayload();
     await testCreditNotePdfOpensWhenNotPrinted();
     await testPendingRefundBlocksNewOnesAndCanBeRetried();
+    await testAFreeItemCanBeRefundedAndNeverOffersRestock();
     await testRequestCarriesOnlyIndexesQuantitiesRestockReasonAndConfirmation();
     await testOtherReasonNeedsTextAndQuantityIsCappedAtRefundable();
     await testServerErrorsAreShownInSpanishWithDetail();
