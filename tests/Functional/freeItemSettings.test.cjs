@@ -19,7 +19,7 @@ const flush = () => new Promise((resolve) => setImmediate(resolve));
 
 function settings(api) {
     const context = {
-        Vue: { ref, reactive: (v) => v, onMounted() {}, computed },
+        Vue: { ref, reactive: (v) => v, onMounted() {}, computed, nextTick: (fn) => fn() },
         ApiClient: { get: async () => ({ data: [] }), ...api },
         useSession: { session: { terminalId: null }, startStockSyncTimer() {}, startStockPushTimer() {} },
         setTimeout: () => 0, Promise, Number, String, Math, JSON, console, Array, Object, Set,
@@ -76,6 +76,19 @@ test('a refused choice shows why and keeps Ajustes open; closing saves a pending
     await state.closeSettings();
     assert.deepEqual(emitted, ['close', 'close']);
     assert.equal(calls, 2);
+});
+
+test('a refusal at the bottom of the section is brought into view once', () => {
+    const { state } = settings({});
+    const scrolls = [];
+    const message = { scrollIntoView: (o) => scrolls.push(o.block) };
+    state.showFreeItemError(message);
+    state.showFreeItemError(message); // Vue calls it again on every update: typing must not move the page
+    assert.deepEqual(scrolls, ['center']);
+    state.showFreeItemError(null);
+    state.showFreeItemError({ scrollIntoView: (o) => scrolls.push(o.block) });
+    assert.deepEqual(scrolls, ['center', 'center'], 'a new refusal is shown again');
+    assert.match(SETTINGS, /v-if="freeItemError" :ref="showFreeItemError"/);
 });
 
 test('the block and its endpoints are in place, never queued offline, with new cache versions', () => {

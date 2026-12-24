@@ -309,6 +309,17 @@ const SettingsModal = {
             freeItemError.value = '';
         }
 
+        // The message is at the bottom of a long section: a refusal, also one that keeps
+        // the window from closing, is brought into view when it appears.
+        let shownFreeItemError = null;
+        function showFreeItemError(el) {
+            if (el && el !== shownFreeItemError) {
+                // Closing from another section draws this one too: it is not on the page yet.
+                Vue.nextTick(() => el.scrollIntoView({ block: 'center' }));
+            }
+            shownFreeItemError = el;
+        }
+
         async function saveFreeItemConfig() {
             if (!freeItem.value) return;
             freeItemSaving.value = true;
@@ -1161,7 +1172,7 @@ const SettingsModal = {
 
         return {
             PAY_METHODS, payMethods, payMethodsError, payMethodsSaving, loadPaymentMethods, togglePayMethod, savePaymentMethods,
-            freeItem, freeItemError, freeItemSaving, freeItemPending, loadFreeItemConfig, toggleFreeItemRate, saveFreeItemConfig,
+            freeItem, freeItemError, showFreeItemError, freeItemSaving, freeItemPending, loadFreeItemConfig, toggleFreeItemRate, saveFreeItemConfig,
             modalBox, modalStyle, startResize,
             brandBase: ((typeof window !== 'undefined' && window.TPV_BASE) || '') + '/assets/img/brand',
             labelTestStatus, printTestLabel,
@@ -1540,7 +1551,7 @@ const SettingsModal = {
                                     </button>
                                 </div>
                             </div>
-                            <div v-if="freeItemError" style="color:var(--red); font-size:12px; margin-top:10px;">{{ freeItemError }}</div>
+                            <div v-if="freeItemError" :ref="showFreeItemError" role="alert" style="color:var(--red); font-size:12px; margin-top:10px;">{{ freeItemError }}</div>
                         </div>
 
                         <!-- ==================== CAJAS ==================== -->
