@@ -50,4 +50,4 @@ Mientras se crea un pedido de la caja, el hook `actionEmailSendBefore` impide lo
 
 ### Actualizar
 
-Sube el `tpvconnect.zip` nuevo en **Módulos → Gestor de módulos → Subir un módulo**. Los scripts de `upgrade/` hacen lo necesario (por ejemplo, registrar el hook de 0.8.1 o dar el permiso de direcciones de 0.8.2); 0.8.3 y 0.8.4 no cambian nada en la tienda; 0.9.0 crea la tabla del diario fiscal.
+Sube el `tpvconnect.zip` nuevo en **Módulos → Gestor de módulos → Subir un módulo**. Los scripts de `upgrade/` hacen lo necesario (por ejemplo, registrar el hook de 0.8.1 o dar el permiso de direcciones de 0.8.2); 0.8.3 y 0.8.4 no cambian nada en la tienda; 0.9.0 crea la tabla del diario fiscal; 0.10.0 saca de sus categorías los productos genéricos del artículo libre y borra precios de carrito antiguos de esos productos.

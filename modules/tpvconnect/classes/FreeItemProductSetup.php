@@ -228,14 +228,21 @@ class PsFreeItemSetupGateway implements FreeItemSetupGateway
         if (!$saved) {
             throw new RuntimeException(sprintf('Generic product %s could not be saved', $reference));
         }
-        if ($idProduct === null) {
-            $product->addToCategories([$home]);
-        }
-        // Not in the shop's search: the index rows of the product are removed.
-        Db::getInstance()->delete('search_index', 'id_product = ' . (int) $product->id);
+        $this->removeFromSelections((int) $product->id);
         StockAvailable::setProductOutOfStock((int) $product->id, 1);
 
         return (int) $product->id;
+    }
+
+    /**
+     * The hidden product is in no category (its default one stays, PrestaShop needs it)
+     * and not in the shop's search: a coupon or price rule limited to a category,
+     * Inicio included, must never reach a free item (articulo-libre.md, A9).
+     */
+    public function removeFromSelections(int $idProduct): void
+    {
+        Db::getInstance()->delete('category_product', 'id_product = ' . $idProduct);
+        Db::getInstance()->delete('search_index', 'id_product = ' . $idProduct);
     }
 
     public function findOrCreateCombination(int $idProduct, int $idAttribute, string $reference, bool $default): int

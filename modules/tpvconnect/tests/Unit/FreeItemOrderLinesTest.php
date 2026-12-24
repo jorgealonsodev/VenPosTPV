@@ -34,6 +34,11 @@ final class FakeFreeItemOrderGateway implements \FreeItemOrderGateway
     {
         $this->calls[] = ['delete', $idCart];
     }
+
+    public function deleteExpiredCartPrices(array $productIds): void
+    {
+        $this->calls[] = ['delete expired', $productIds];
+    }
 }
 
 /**
@@ -124,11 +129,10 @@ final class FreeItemOrderLinesTest extends TestCase
         );
     }
 
-    public function test_a_coupon_or_coupon_preview_with_a_free_line_is_refused(): void
+    public function test_a_coupon_or_coupon_preview_with_a_free_line_is_valid(): void
     {
-        $error = ['coupon' => 'A coupon cannot be used with a free item'];
-        self::assertSame($error, \FreeItemOrderLines::validateRequest($this->request([$this->freeLine()], ['coupon' => ['code' => 'X']]), self::CATALOG));
-        self::assertSame($error, \FreeItemOrderLines::validateRequest($this->request([$this->freeLine()], ['operation' => 'coupon_preview', 'coupon_code' => 'X']), self::CATALOG));
+        self::assertSame([], \FreeItemOrderLines::validateRequest($this->request([$this->freeLine()], ['coupon' => ['code' => 'X']]), self::CATALOG));
+        self::assertSame([], \FreeItemOrderLines::validateRequest($this->request([$this->freeLine()], ['operation' => 'coupon_preview', 'coupon_code' => 'X']), self::CATALOG));
     }
 
     public function test_the_cart_gets_one_net_price_per_free_line_with_six_decimals_and_one_flush(): void
@@ -143,6 +147,7 @@ final class FreeItemOrderLinesTest extends TestCase
         ]);
 
         self::assertSame([
+            ['delete expired', [30, 31]],
             ['price', 9, 30, 301, 9.917355],
             ['price', 9, 30, 302, 6.07438],
             ['price', 9, 31, 311, 9.090909],

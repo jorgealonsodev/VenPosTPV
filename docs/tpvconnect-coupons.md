@@ -34,6 +34,19 @@ A successful preview is HTTP 200:
 
 Amounts are the native PrestaShop order-total currency amounts, rounded to two decimal places. The signed quote binds cart ID, customer, shop, currency, requested product quantities, native cart-rule ID/code/expiry, and all displayed amounts. It expires after five minutes. Preview uses native `CartRule::checkValidity($context, false, true)` and `Cart::addCartRule()`, but never calls `validateOrder`; it therefore does not consume the rule quantity or create an order.
 
+### Free item lines (0.10.0)
+
+`products` may hold free item lines (`free_item`, `concept`, `vat_rate`, `price` with VAT, and the generic `id_product` and slot combination), in the preview and in the order. Module 0.7.0 to 0.9.0 answers `422` with `details.coupon: "A coupon cannot be used with a free item"` before it creates anything, and the TPV shows «No se puede usar un cupón con un artículo libre».
+
+The quote of such a cart has two more fields, absent from every other quote:
+
+- `free_items`: product, slot, price and VAT rate of each free line. An order with other values is refused.
+- `lines`: `{id_product, id_product_attribute, quantity, paid}` per cart line, what it pays with VAT after PrestaShop's cart rules. The TPV books each line with it, and refuses the preview when it is missing.
+
+The per-cart price of a free item is set and deleted inside each request, preview and order. Between them, and in an abandoned preview, the hidden product has its guard price. A request that dies leaves a price that PrestaShop ignores after 15 minutes and that the next free item order deletes. The generic products are in no category, so a coupon limited to categories does not reach them.
+
+Redeeming the same quote again returns the order it created and gives its free lines their concept if they still have the generic name.
+
 ## Create an order with a coupon
 
 Send the same cart fields with the default `operation` (or `"operation":"order"`) and one `coupon` object:

@@ -122,12 +122,15 @@ class ReferencedOrderCreator
     /**
      * @param array<string, mixed> $data
      * @param callable(): array<string, mixed> $createOrder creates the order (validateOrder) and returns its response
+     * @param (callable(int): void)|null $finishReplayed receives the id of an order an earlier request created, to
+     *                                                   complete what that request may not have reached; it runs on
+     *                                                   every replay, so it must be repeatable
      *
      * @return array<string, mixed>
      *
      * @throws ReferencedOrderException
      */
-    public function create(array $data, callable $createOrder): array
+    public function create(array $data, callable $createOrder, ?callable $finishReplayed = null): array
     {
         if (!array_key_exists('reference', $data)) {
             return $createOrder();
@@ -146,6 +149,10 @@ class ReferencedOrderCreator
         try {
             $existing = $this->gateway->findOrderByReference($reference);
             if ($existing !== null) {
+                if ($finishReplayed !== null) {
+                    $finishReplayed($existing['order_id']);
+                }
+
                 return $existing + ['replayed' => true];
             }
 

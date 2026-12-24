@@ -106,6 +106,14 @@ if (!class_exists('CouponTestState', false)) {
         public static array $addedAddresses = [];
         /** Product ids Cart::updateQty() refuses. */
         public static array $unavailableProducts = [];
+        /** Per-cart prices with VAT: [id_cart]["id_product-id_product_attribute"]. */
+        public static array $cartPrices = [];
+
+        public static function price(int $idCart, array $product): float
+        {
+            return self::$cartPrices[$idCart][$product['id_product'] . '-' . $product['id_product_attribute']]
+                ?? self::$productPrices[$product['id_product']] ?? 0.0;
+        }
 
         public static function reset(): void
         {
@@ -128,6 +136,7 @@ if (!class_exists('CouponTestState', false)) {
             self::$dniRequiredCountries = [];
             self::$addedAddresses = [];
             self::$unavailableProducts = [];
+            self::$cartPrices = [];
             Context::$context = new Context();
             Context::$context->language = (object) ['id' => 1];
             Context::$context->shop = (object) ['id' => 1];
@@ -144,6 +153,7 @@ if (!class_exists('Db', false)) {
         /** @var list<string> statements execute() received, in order */
         public static array $executed = [];
         public function execute(string $sql, bool $useCache = true): bool { self::$executed[] = $sql; return true; }
+        public function delete(string $table, string $where = '', int $limit = 0, bool $useCache = true, bool $addPrefix = true): bool { return $this->execute('DELETE FROM `' . _DB_PREFIX_ . $table . '` WHERE ' . $where); }
         public function executeS(string $sql, bool $array = true, bool $useCache = true): array|false
         {
             if (preg_match("/(GET_LOCK|RELEASE_LOCK)\\('([^']+)'/", $sql, $matches)) {
@@ -320,11 +330,47 @@ if (!class_exists('Cart', false)) {
             }
             return $rules;
         }
+        /** Native: the rows with every cart rule spread over the products it applies to ('product' in a rule: only that one). */
+        public function newCalculator($products, $cartRules, $idCarrier = null, $computePrecision = null, bool $keepOrderPrices = false): object
+        {
+            $rows = [];
+            foreach ($products as $product) { $rows[] = ['data' => $product, 'final' => CouponTestState::price($this->id, $product) * $product['cart_quantity']]; }
+            foreach ($cartRules as $cartRule) {
+                foreach (CouponTestState::$rules as $rule) {
+                    if ($rule['id'] !== $cartRule['id_cart_rule']) { continue; }
+                    $concerned = array_keys(array_filter($rows, static fn (array $row): bool => !isset($rule['product']) || $rule['product'] === $row['data']['id_product']));
+                    $base = array_sum(array_map(static fn (int $i): float => $rows[$i]['final'], $concerned));
+                    $weights = array_map(static fn (int $i): float => $rows[$i]['final'] / $base, $concerned);
+                    foreach ($concerned as $n => $i) { $rows[$i]['final'] -= $rule['reduction'] * $weights[$n]; }
+                }
+            }
+            return new class($rows) {
+                protected array $cartRows = [];
+                public function __construct(private array $source) {}
+                public function processCalculation(): static
+                {
+                    foreach ($this->source as $row) {
+                        $this->cartRows[] = new class($row) {
+                            public function __construct(private array $row) {}
+                            public function getRowData(): array { return $this->row['data']; }
+                            public function getFinalTotalPrice(): object
+                            {
+                                return new class($this->row['final']) {
+                                    public function __construct(private float $amount) {}
+                                    public function getTaxIncluded(): float { return $this->amount; }
+                                };
+                            }
+                        };
+                    }
+                    return $this;
+                }
+            };
+        }
         public function getOrderTotal(bool $withTaxes = true, int $type = self::BOTH, mixed $products = null, mixed $idCarrier = null, bool $useCache = false, bool $keepOrderPrices = false): float
         {
             CouponTestState::$totalQueries[] = ['type' => $type, 'use_cache' => $useCache];
             $productsTotal = 0.0;
-            foreach ($this->products as $product) { $productsTotal += (CouponTestState::$productPrices[$product['id_product']] ?? 0) * $product['cart_quantity']; }
+            foreach ($this->products as $product) { $productsTotal += CouponTestState::price($this->id, $product) * $product['cart_quantity']; }
             if ($type === self::ONLY_PRODUCTS) {
                 return max(0, $productsTotal);
             }

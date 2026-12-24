@@ -66,14 +66,19 @@ class TpvconnectOrdersModuleFrontController extends ModuleFrontController
 
         try {
             if (($data['operation'] ?? 'order') === 'coupon_preview') {
-                $checkout = new CouponCheckout($secret, $this->context);
+                $checkout = new CouponCheckout($secret, $this->context, $this->freeItemLines());
                 $this->jsonResponse($checkout->preview($data), 200);
             }
 
             // An optional TPV reference is the order's reference and its
             // idempotency key: a retry replays the existing order (200).
             $creator = new ReferencedOrderCreator(new PsReferencedOrderGateway());
-            $result = $creator->create($data, fn (): array => $this->createOrder($data, $secret));
+            $result = $creator->create(
+                $data,
+                fn (): array => $this->createOrder($data, $secret),
+                // The request that created it may have died before naming its free lines.
+                fn (int $idOrder) => $this->freeItemLines()->nameOrderLines($idOrder, $data['products'])
+            );
             if (array_key_exists('coupon', $data)) {
                 // The rest of a voucher worth more than the sale, made usable by
                 // anyone; the same one again on a replayed request.
@@ -164,17 +169,17 @@ class TpvconnectOrdersModuleFrontController extends ModuleFrontController
      */
     private function createOrder(array $data, string $secret): array
     {
-        $checkout = new CouponCheckout($secret, $this->context);
-        if (array_key_exists('coupon', $data)) {
-            return $checkout->redeem($data, fn (Cart $cart, float $totalPaid): array => $this->validateOrderFromCart($cart, $data, $totalPaid));
-        }
-
-        // Retain the existing non-coupon path, sharing only cart construction.
         // Free item lines (articulo-libre.md, A5.4) get a per-cart price before they
         // are added and their concept as line name after validateOrder.
-        $freeLines = new FreeItemOrderLines(new PsFreeItemOrderGateway(), FreeItemCatalog::load());
+        $freeLines = $this->freeItemLines();
+        $checkout = new CouponCheckout($secret, $this->context, $freeLines);
         TpvFreeItemNames::hold(FreeItemOrderLines::concepts($data['products']));
         try {
+            if (array_key_exists('coupon', $data)) {
+                return $checkout->redeem($data, fn (Cart $cart, float $totalPaid): array => $this->validateOrderFromCart($cart, $data, $totalPaid));
+            }
+
+            // Retain the existing non-coupon path, sharing only cart construction.
             $cart = $checkout->buildCart($data, $freeLines);
             $result = $this->validateOrderFromCart($cart, $data, (float) $cart->getOrderTotal(true, Cart::BOTH));
             $freeLines->nameOrderLines((int) $result['order_id'], $data['products']);
@@ -184,6 +189,11 @@ class TpvconnectOrdersModuleFrontController extends ModuleFrontController
             $freeLines->releaseCart();
             TpvFreeItemNames::release();
         }
+    }
+
+    private function freeItemLines(): FreeItemOrderLines
+    {
+        return new FreeItemOrderLines(new PsFreeItemOrderGateway(), FreeItemCatalog::load());
     }
 
     private function validateOrderFromCart(Cart $cart, array $data, float $totalPaid): array

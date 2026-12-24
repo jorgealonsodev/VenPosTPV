@@ -111,15 +111,6 @@ class OutboxSync
      */
     private const FREE_ITEM_REFUSED = 'La tienda no reconoce los productos del artículo libre: se vuelven a preparar solos y la venta se sube después. Si no avanza, mira el motivo en Ajustes → Acerca de.';
 
-    private const GENERIC_PRODUCT_DELETED = 'Product not found';
-
-    /** What the module answers for a free line whose generic product or slot is not the shop's. */
-    private const GENERIC_PRODUCT_ERRORS = [
-        self::GENERIC_PRODUCT_DELETED,
-        'Not a slot of the generic product of this VAT rate',
-        'No generic free item product for this VAT rate',
-    ];
-
     /** @var \Closure(): \DateTimeImmutable */
     private readonly \Closure $clock;
 
@@ -365,7 +356,7 @@ class OutboxSync
         }
 
         $alreadyRefused = ($row['last_error'] ?? null) === self::FREE_ITEM_REFUSED;
-        $products = $this->resolveFreeItems($payload['products'] ?? []);
+        $products = $this->freeItemSettings()->withPsProducts($payload['products'] ?? []);
         if ($products === null) {
             // The generic PrestaShop products of free items are not set up yet
             // (docs/prd/articulo-libre.md, A5.3): wait, this is not an incident.
@@ -376,7 +367,7 @@ class OutboxSync
         try {
             $order = $this->client->createReferencedOrder($payload);
         } catch (CheckoutException $e) {
-            $refusal = $e->getCode() === 422 ? $this->genericProductRefusal($e->getMessage(), $products) : null;
+            $refusal = $e->getCode() === 422 ? FreeItemLine::genericProductRefusal($e->getMessage(), $products) : null;
             if ($refusal !== null) {
                 if ($alreadyRefused) {
                     return $this->incident($row, 'La tienda sigue rechazando los productos del artículo libre después de volver a prepararlos. Comprueba el módulo TPV Connect en PrestaShop y reintenta la subida. ' . $e->getMessage());
@@ -387,7 +378,7 @@ class OutboxSync
                 $this->logger?->warning('Free item generic product refused by PrestaShop, setting it up again: {error}', ['error' => $e->getMessage()]);
                 $this->freeItemSettings()->forgetPsProducts();
 
-                return $this->retry($row, $refusal === self::GENERIC_PRODUCT_DELETED ? self::FREE_ITEM_NOT_SET_UP : self::FREE_ITEM_REFUSED);
+                return $this->retry($row, $refusal === FreeItemLine::GENERIC_PRODUCT_DELETED ? self::FREE_ITEM_NOT_SET_UP : self::FREE_ITEM_REFUSED);
             }
 
             return $e->getCode() === 422 ? $this->incident($row, $e->getMessage()) : $this->retry($row, $e->getMessage());
@@ -400,63 +391,9 @@ class OutboxSync
         return $this->link($row, $order);
     }
 
-    /**
-     * The GENERIC_PRODUCT_ERRORS answer of PrestaShop for a free item line, whose
-     * product is the generic one of the setup; null when it is about anything else.
-     *
-     * @param mixed $products the products sent, free lines already resolved
-     */
-    private function genericProductRefusal(string $error, mixed $products): ?string
-    {
-        $pattern = sprintf('/"products\.(\d+)\.(?:id_product|id_product_attribute|vat_rate)":"(%s)"/', implode('|', self::GENERIC_PRODUCT_ERRORS));
-        if (!\is_array($products) || preg_match_all($pattern, $error, $matches, \PREG_SET_ORDER) < 1) {
-            return null;
-        }
-        foreach ($matches as [, $index, $answer]) {
-            if (FreeItemLine::isFree($products[(int) $index] ?? null)) {
-                return $answer;
-            }
-        }
-
-        return null;
-    }
-
     private function freeItemSettings(): FreeItemSettingsStore
     {
         return $this->freeItemSettings ?? new FreeItemSettingsStore($this->connection);
-    }
-
-    /**
-     * Gives each free item line the generic product of its VAT rate and the
-     * combination of its slot, read now from the setup (tpv:free-item:setup), so a
-     * sale made before the setup is uploaded unchanged once it exists. Other lines
-     * are returned as they are.
-     *
-     * @param mixed $products the stored upload's products
-     *
-     * @return mixed null when a free line's rate or slot is not set up
-     */
-    private function resolveFreeItems(mixed $products): mixed
-    {
-        if (!\is_array($products)) {
-            return $products;
-        }
-        $generic = null;
-        foreach ($products as $index => $product) {
-            if (!\is_array($product) || ($product['free_item'] ?? false) !== true) {
-                continue;
-            }
-            $generic ??= $this->freeItemSettings()->loadPsProducts();
-            $entry = is_numeric($product['vat_rate'] ?? null) ? ($generic[FreeItemSettingsStore::rateKey((float) $product['vat_rate'])] ?? null) : null;
-            $combination = $entry['slots'][(int) ($product['slot'] ?? 0)] ?? null;
-            if ($combination === null) {
-                return null;
-            }
-            $products[$index]['id_product'] = $entry['id_product'];
-            $products[$index]['id_product_attribute'] = $combination;
-        }
-
-        return $products;
     }
 
     /**

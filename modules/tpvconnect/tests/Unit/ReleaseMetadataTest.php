@@ -18,7 +18,7 @@ class ReleaseMetadataTest extends TestCase
         $php = (string) file_get_contents($moduleRoot . '/tpvconnect.php');
         $xml = (string) file_get_contents($moduleRoot . '/config.xml');
 
-        self::assertSame('0.9.0', $this->declaredPhpVersion($php));
+        self::assertSame('0.10.0', $this->declaredPhpVersion($php));
         self::assertSame($this->declaredPhpVersion($php), $this->declaredXmlVersion($xml));
         self::assertTrue(version_compare($this->declaredPhpVersion($php), '0.1.0', '>'));
     }
@@ -202,10 +202,39 @@ class ReleaseMetadataTest extends TestCase
         self::assertSame($before, \Configuration::$values);
     }
 
+    public function test_0_10_0_upgrade_takes_the_generic_products_out_of_every_category_and_drops_their_old_cart_prices(): void
+    {
+        $products = ['21.00' => ['id_product' => 30, 'slots' => [1 => 301]], '10.00' => ['id_product' => 31, 'slots' => [1 => 311]]];
+        \Configuration::$values = [\FreeItemCatalog::CONFIG_KEY => json_encode($products)];
+        $before = \Configuration::$values;
+        \Db::$executed = [];
+
+        require_once dirname(__DIR__, 2) . '/upgrade/upgrade-0.10.0.php';
+
+        self::assertTrue(upgrade_module_0_10_0(new \Module()));
+        self::assertCount(6, \Db::$executed);
+        foreach ([30, 31] as $i => $id) {
+            self::assertSame("DELETE FROM `ps_category_product` WHERE id_product = $id", \Db::$executed[3 * $i]);
+            self::assertStringContainsString("DELETE FROM `ps_specific_price` WHERE `id_product` = $id AND `id_cart` > 0", \Db::$executed[3 * $i + 2]);
+        }
+        self::assertSame($before, \Configuration::$values);
+    }
+
+    public function test_0_10_0_upgrade_changes_nothing_in_a_shop_without_generic_products(): void
+    {
+        \Configuration::$values = [];
+        \Db::$executed = [];
+        require_once dirname(__DIR__, 2) . '/upgrade/upgrade-0.10.0.php';
+
+        self::assertTrue(upgrade_module_0_10_0(new \Module()));
+        self::assertSame([], \Db::$executed);
+    }
+
     public function test_changelog_documents_the_current_version(): void
     {
         $changelog = (string) file_get_contents(dirname(__DIR__, 2) . '/CHANGELOG.md');
 
+        self::assertStringContainsString("## 0.10.0\n", $changelog);
         self::assertStringContainsString("## 0.9.0\n", $changelog);
         self::assertStringContainsString("## 0.8.4\n", $changelog);
         self::assertStringContainsString("## 0.8.3\n", $changelog);

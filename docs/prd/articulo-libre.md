@@ -116,11 +116,20 @@ Hecho en el TPV, sin cambios en el módulo (usa `orderlookup`, 0.5.0, y `refunds
 |---|---|
 | Descuento de línea | Sí, como hoy (0–100 %). |
 | Descuento de ticket | Sí; se reparte en proporción (`prorate`) y reduce la base y la cuota de la línea libre. |
-| Cupón de PrestaShop | **No** en un ticket con artículo libre (fase 1): 422 «No se puede usar un cupón con un artículo libre». Las reglas de carrito de PrestaShop podrían aplicarse o excluir el producto genérico de formas difíciles de cuadrar. |
+| Cupón o vale de PrestaShop | **Sí** desde TPV Connect 0.10.0, con artículos libres solos o mezclados con catálogo (regla abajo). Con un módulo anterior la vista previa responde 422 «No se puede usar un cupón con un artículo libre», antes de cobrar. Como en cualquier venta, no se combina con descuentos manuales. |
 | Ticket aparcado | Se aparca y recupera con todos sus campos. `ParkedTicketService::park` hoy descarta `free_item`, `vat_rate` y `concept`: hay que conservarlos. |
 | Sin conexión con PrestaShop | Se cobra igual (local primero) y se sube después. |
 | Sin conexión con el servidor del TPV | Igual que hoy: `api.js` encola el cobro y lo repite con el mismo `request_id`. |
 | Recalcular precios (`reprice`) | No toca la línea libre (ya salta `product_id` ≤ 0). |
+
+**Qué descuenta un cupón en un artículo libre.** Decide PrestaShop, con sus propias reglas de carrito, y el artículo libre cuenta como una línea más:
+
+- Un cupón para todo el ticket (porcentaje, importe o vale) también descuenta el artículo libre, y su precio cuenta para el importe mínimo.
+- Un cupón limitado a un producto, una selección, una categoría, una marca o un proveedor **nunca** descuenta el artículo libre: el producto genérico no está en ninguna categoría (tampoco en «Inicio») ni tiene marca o proveedor.
+- Un cupón para todo el ticket que exige tener cierto producto o categoría necesita una línea de catálogo que lo cumpla; entonces descuenta el ticket entero.
+- «El producto más barato» es el más barato del ticket, que puede ser el artículo libre.
+
+Lo que paga cada línea lo dice la tienda en la vista previa (`lines` del presupuesto firmado) y el TPV lo guarda tal cual: `paid_total`, `sale_line`, IVA del ticket, registro fiscal y abonos salen de ahí. El precio del artículo libre solo existe en la tienda mientras dura cada petición (vista previa y pedido por separado). El total coincide al céntimo; el IVA del pedido de PrestaShop puede diferir uno o dos céntimos del ticket, igual que con artículos de catálogo, porque PrestaShop redondea la base y el descuento por separado.
 
 ### A10 — Informes
 - Informe X/Z: las ventas con artículo libre cuentan en el total y el IVA como las demás.
@@ -154,7 +163,7 @@ Hecho en el TPV, sin cambios en el módulo (usa `orderlookup`, 0.5.0, y `refunds
 7. Repetir el cobro con el mismo `request_id` devuelve la misma venta y un solo pedido en PrestaShop.
 8. Devolver un libre genera un abono con su importe pagado, no repone stock aunque se pida, y en PrestaShop el abono cae sobre su línea.
 9. Aparcar y recuperar un ticket con un libre conserva concepto, precio, tipo y cantidad.
-10. Un ticket con artículo libre y cupón → 422 con el mensaje de A9.
+10. Un ticket con artículo libre y cupón se cobra con el total que da PrestaShop; con un módulo anterior a 0.10.0 → 422 con el mensaje de A9 en la vista previa.
 11. Los productos genéricos no aparecen en la búsqueda del TPV ni en la tienda web.
 
 ## 7. Plan por fases
@@ -178,7 +187,7 @@ La fase 1 sola no se debe publicar si el cierre de caja exige todo subido: reten
 - **P3.** ¿Todos los cajeros o solo administradores? **Recomendado:** todos, con precio máximo de 1.000 € y listado de auditoría; el club puede restringirlo con el ajuste.
 - **P4.** ¿Cuántos huecos por tipo? **Recomendado:** 20; un ticket real no tiene más de 20 artículos libres del mismo IVA.
 - **P5.** ¿Se espera a F5 (IVA por línea) para habilitar la devolución de artículos libres con tipo distinto del 21 %? **Recomendado:** sí; hacer antes la parte de F5 que guarda tipo, base y cuota por línea, que es compartida con `factura-completa.md` e `informes-ventas.md` (I1).
-- **P6.** ¿Se admite cupón con artículo libre en el futuro? **Recomendado:** no hasta que haya demanda real.
+- **P6.** ¿Se admite cupón con artículo libre? **Resuelto (2026-12-24):** sí, como cualquier otra línea (A9).
 
 ## 10. Spike en PrestaShop 9.2 y lo que queda sin verificar
 

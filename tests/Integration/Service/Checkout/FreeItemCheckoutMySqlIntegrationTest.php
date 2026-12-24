@@ -289,18 +289,6 @@ final class FreeItemCheckoutMySqlIntegrationTest extends TestCase
         $this->assertCount(20, $this->breakdown($result['order_id'])['lines']);
     }
 
-    public function testACouponCannotBeUsedWithAFreeItem(): void
-    {
-        try {
-            $this->service()->createOrder(1, self::cart([self::free()], 12.0) + ['coupon' => ['code' => 'X']], 'card', 0.0);
-            $this->fail('expected a 422');
-        } catch (CheckoutException $e) {
-            $this->assertSame(422, $e->getCode());
-            $this->assertSame('No se puede usar un cupón con un artículo libre', $e->getMessage());
-        }
-        $this->assertNothingStored();
-    }
-
     public function testTheSettingsDecideWhoMayUseItItsMaximumAndItsRates(): void
     {
         $this->setting('role', 'admin');

@@ -112,6 +112,13 @@ interface FreeItemOrderGateway
     public function renameOrderLine(int $idOrder, int $idProduct, int $idProductAttribute, string $name): void;
 
     public function deleteCartPrices(int $idCart): void;
+
+    /**
+     * Deletes the per-cart prices of these products whose end date has passed.
+     *
+     * @param list<int> $productIds
+     */
+    public function deleteExpiredCartPrices(array $productIds): void;
 }
 
 /**
@@ -125,6 +132,11 @@ interface FreeItemOrderGateway
  * PrestaShop's tax rule of the generic product gives back that price with VAT.
  * After validateOrder the order line takes the concept as its name and the
  * cart's specific prices are deleted. Lines without free_item are not touched.
+ *
+ * A coupon preview and its redemption are two requests on one cart (CouponCheckout).
+ * Each one prices the cart for itself and deletes the prices before it answers, so
+ * between them, and in a preview nobody redeems, the hidden product is back at the
+ * price nobody can buy it for.
  */
 class FreeItemOrderLines
 {
@@ -152,7 +164,6 @@ class FreeItemOrderLines
     {
         $errors = [];
         $products = is_array($data['products'] ?? null) ? $data['products'] : [];
-        $hasFree = false;
         $seen = [];
         foreach ($products as $index => $product) {
             $field = 'products.' . $index;
@@ -166,7 +177,6 @@ class FreeItemOrderLines
                 }
                 continue;
             }
-            $hasFree = true;
 
             $rate = $product['vat_rate'] ?? null;
             $entry = is_int($rate) || is_float($rate) ? ($catalog[FreeItemCatalog::rateKey((float) $rate)] ?? null) : null;
@@ -191,11 +201,29 @@ class FreeItemOrderLines
                 $errors[$field . '.concept'] = 'Required name of 1-100 characters without < > ; = # { }';
             }
         }
-        if ($hasFree && (array_key_exists('coupon', $data) || ($data['operation'] ?? 'order') === 'coupon_preview')) {
-            $errors['coupon'] = 'A coupon cannot be used with a free item';
-        }
 
         return $errors;
+    }
+
+    /**
+     * What a coupon quote binds of the free lines beyond product, slot and quantity:
+     * swapping two prices would keep the total and change what each line pays.
+     *
+     * @param array<int, mixed> $products
+     *
+     * @return list<string> "id_product-id_product_attribute:price:vat_rate", sorted
+     */
+    public static function binding(array $products): array
+    {
+        $binding = [];
+        foreach ($products as $product) {
+            if (self::isFree($product)) {
+                $binding[] = sprintf('%d-%d:%.2F:%.2F', $product['id_product'], $product['id_product_attribute'], $product['price'], $product['vat_rate']);
+            }
+        }
+        sort($binding);
+
+        return $binding;
     }
 
     public static function netPrice(float $priceWithVat, float $vatRate): float
@@ -216,18 +244,36 @@ class FreeItemOrderLines
             if (!self::isFree($product)) {
                 continue;
             }
+            if (!$priced) {
+                $this->gateway->deleteExpiredCartPrices(array_column($this->catalog, 'id_product'));
+            }
+            $priced = true;
+            $this->pricedCart = $idCart;
             $this->gateway->addCartPrice(
                 $idCart,
                 (int) $product['id_product'],
                 (int) $product['id_product_attribute'],
                 self::netPrice((float) $product['price'], (float) $product['vat_rate'])
             );
-            $priced = true;
-            $this->pricedCart = $idCart;
         }
         if ($priced) {
             $this->gateway->flushPriceCache();
         }
+    }
+
+    /**
+     * Prices a cart built by an earlier request (a coupon preview). That request, or
+     * one that died redeeming the same quote, may have left its prices.
+     *
+     * @param array<int, mixed> $products
+     */
+    public function repriceCart(int $idCart, array $products): void
+    {
+        if (self::concepts($products) === []) {
+            return;
+        }
+        $this->gateway->deleteCartPrices($idCart);
+        $this->priceCart($idCart, $products);
     }
 
     /**
@@ -261,8 +307,8 @@ class FreeItemOrderLines
     }
 
     /**
-     * The per-cart prices are only needed while the order is created: deleted
-     * after validateOrder and also when creating the order failed.
+     * The per-cart prices are only needed while the request that uses them runs:
+     * deleted after validateOrder or the coupon preview, also when either failed.
      */
     public function releaseCart(): void
     {
@@ -278,6 +324,12 @@ class FreeItemOrderLines
  */
 class PsFreeItemOrderGateway implements FreeItemOrderGateway
 {
+    /**
+     * PrestaShop itself ignores the price after this time. It only matters when the
+     * request dies before releaseCart(), so it just has to outlast an order.
+     */
+    private const LIFETIME_SECONDS = 900;
+
     public function addCartPrice(int $idCart, int $idProduct, int $idProductAttribute, float $netPrice): void
     {
         $price = new SpecificPrice();
@@ -297,7 +349,7 @@ class PsFreeItemOrderGateway implements FreeItemOrderGateway
         $price->reduction_tax = 1;
         $price->reduction_type = 'amount';
         $price->from = '0000-00-00 00:00:00';
-        $price->to = '0000-00-00 00:00:00';
+        $price->to = date('Y-m-d H:i:s', time() + self::LIFETIME_SECONDS);
         if (!$price->add()) {
             throw new RuntimeException(sprintf('Free item price could not be created for product %d combination %d', $idProduct, $idProductAttribute));
         }
@@ -326,5 +378,16 @@ class PsFreeItemOrderGateway implements FreeItemOrderGateway
     public function deleteCartPrices(int $idCart): void
     {
         Db::getInstance()->delete('specific_price', 'id_cart = ' . $idCart);
+    }
+
+    public function deleteExpiredCartPrices(array $productIds): void
+    {
+        if ($productIds !== []) {
+            Db::getInstance()->delete(
+                'specific_price',
+                'id_cart > 0 AND id_product IN (' . implode(',', array_map('intval', $productIds)) . ")
+                 AND `to` > '0000-00-00 00:00:00' AND `to` < '" . date('Y-m-d H:i:s') . "'"
+            );
+        }
     }
 }
