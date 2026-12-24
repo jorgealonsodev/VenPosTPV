@@ -14,8 +14,10 @@ use VenPosTPV\Service\Checkout\FreeItemSetupService;
  * needs the shop and module tpvconnect 0.7.0, so at install time it usually stays
  * pending until the module is installed and configured.
  *
- * With the free item disabled (free_item.enabled = 0) there is nothing to
- * provision: the step counts as done and never calls PrestaShop.
+ * With the free item disabled (free_item.enabled = 0) only the sales already made and
+ * not uploaded yet need their product; without any, the step counts as done and never
+ * calls PrestaShop. A rate PrestaShop cannot set up leaves the step pending with a
+ * reason that names it, and the other rates set up.
  */
 #[AsTaggedItem(priority: 100)]
 final class FreeItemProductsStep implements ProvisioningStep
@@ -38,16 +40,13 @@ final class FreeItemProductsStep implements ProvisioningStep
 
     public function isDone(): bool
     {
-        return !$this->settings->load()->enabled || $this->setup->isComplete();
+        return $this->setup->isComplete(onlyWaitingSales: !$this->settings->load()->enabled);
     }
 
     public function run(): void
     {
-        if (!$this->settings->load()->enabled) {
-            return;
-        }
         try {
-            $this->setup->run();
+            $this->setup->run(onlyWaitingSales: !$this->settings->load()->enabled);
         } catch (\Throwable $e) {
             throw new ProvisioningException(
                 'PrestaShop no ha preparado los productos del artículo libre: ' . rtrim($e->getMessage(), '. ')
