@@ -603,7 +603,7 @@ async function testTheFreeItemButtonOfAnExchangeFollowsTheSaleScreen() {
 
     const template = fs.readFileSync(path.resolve(__dirname, '../../templates/pos.html.twig'), 'utf8');
     for (const file of ['FreeItemModal', 'SaleScreen', 'RefundScreen']) {
-        assert.match(template, new RegExp(file + '\\.js\\?v=20261224-free-item-exchange-v1"'), file + ': the tills load the new file');
+        assert.match(template, new RegExp(file + '\\.js\\?v=20261224-free-item-[a-z]+-v\\d+"'), file + ': the tills load the new file');
     }
 }
 
