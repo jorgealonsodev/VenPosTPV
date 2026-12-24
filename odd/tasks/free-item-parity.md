@@ -18,7 +18,7 @@ Delivery: one branch per task, T1 deployed first. Runner: PHPUnit with `.runtime
 Out: stock, barcode, labels (no catalog product); 20 lines per rate; category stays «Sin categoría» (docs/prd/informes-ventas.md).
 
 ## Tasks
-- [x] T1 S1 — delegated; 5e01171, 770e393, merged in 20884ef, deployed 2026-12-24 12:06; real refund by the shop pending
+- [x] T1 S1 — delegated; 5e01171, 770e393, merged in 20884ef, deployed 2026-12-24 12:06; refunded by the shop the same day
 - [ ] T2 S4, S5, S7 — delegated, c341ef5 on feat/free-item-settings, verification in progress
 - [ ] T3 S3, S6 + review notes of L10 — delegated, worktree free-item-exchange, in progress
 - [ ] T4 S8, S9 — after T1 (shares CheckoutService.php and the module)
@@ -36,3 +36,4 @@ Out: stock, barcode, labels (no catalog product); 20 lines per rate; category st
 - L9 (2026-12-24 12:06) T1 deployed to tpv.clubnatacion.com from main 20884ef: 8 files, server copies matched 0b607bb before, byte comparison matches after, cache rotated to `prod.old-20261224120646`, login 200, new RefundScreen.js served. Hosting and module zips rebuilt. No module change or migration. main not pushed.
 - L10 (2026-12-24) Native review of T1 (0b607bb..20884ef, user chose to review; risk, resilience, reliability): approved and acknowledged. Two non-blocking notes go to T3 as tests: recreated generic products with a discounted free line (FreeItemOrderLines), and the container wiring of the OutboxSync order lookup client.
 - L11 (2026-12-24) T2 committed as c341ef5 (full suite 2329 tests, 0 failures); independent check with a browser in progress. T3 and T5 start in parallel in their own worktrees.
+- L12 (2026-12-24) User: «me dice que si le dejo devolver». First free item refund in production accepted by the TPV; its slip in PrestaShop was not checked.
