@@ -226,7 +226,7 @@ class InvoiceIssuer
         }
 
         $reference = (string) ($sale['reference'] ?? '');
-        if (preg_match('/^[A-Z]\d{8}$/', $reference) !== 1) {
+        if (preg_match('/^[A-Z]\d{8}$/', $reference) !== 1 && !$this->wasIssuedAs($orderId, $reference)) {
             throw InvoiceException::invalid('Esta venta no tiene número de ticket; no se puede canjear');
         }
 
@@ -280,6 +280,18 @@ class InvoiceIssuer
             'total' => $total,
             'warnings' => $warnings,
         ];
+    }
+
+    /**
+     * The coupon sales made before they took a till number: the shop's order
+     * reference is the number of their simplified invoice in the fiscal chain.
+     */
+    private function wasIssuedAs(int $orderId, string $number): bool
+    {
+        return $number !== '' && $this->connection->fetchOne(
+            'SELECT 1 FROM fiscal_record WHERE order_id = ? AND number = ? AND invoice_type = ?',
+            [$orderId, $number, FiscalRecorder::SALE]
+        ) !== false;
     }
 
     /**

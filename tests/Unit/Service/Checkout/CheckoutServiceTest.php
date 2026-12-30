@@ -678,7 +678,7 @@ final class CheckoutServiceTest extends TestCase
         $cashSession->method('lockOpenSessionInTransaction')
             ->willReturnCallback(static function () use (&$order): void { $order[] = 'session'; });
         $fiscal = $this->createMock(FiscalRecorder::class);
-        $fiscal->expects($this->once())->method('recordSale')->with($this->anything(), 3, 'CPN-77', 13.14)
+        $fiscal->expects($this->once())->method('recordSale')->with($this->anything(), 3, 'A26000001', 13.14)
             ->willReturnCallback(static function () use (&$order): void { $order[] = 'fiscal'; });
 
         $this->createService(client: $client, conn: $conn, cashSessionService: $cashSession, couponCheckoutEnabled: true, fiscalRecorder: $fiscal)

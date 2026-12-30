@@ -603,38 +603,50 @@ class CheckoutService
             'expected_total_paid' => $payable,
         ];
 
+        // Before the shop spends the coupon: a till that cannot number its tickets sells nothing.
+        $terminalId = (int) ($cashContext['terminal_id'] ?? 1);
+        $numberer = $this->ticketNumberer ?? new TicketNumberer($this->conn);
+        try {
+            $numberer->prepareYear($terminalId, new \DateTimeImmutable());
+        } catch (\DomainException $e) {
+            throw CheckoutException::ticketNumberUnavailable($e->getMessage(), $e);
+        }
+
         $psResponse = $this->client->createCouponOrder($payload);
         if (!$this->sameTotal((float) $psResponse['total_paid'], $payable)) {
             throw CheckoutException::couponReconciliationRequired('Native coupon order total differs from the verified quote');
         }
 
         $psOrderId = (int) $psResponse['order_id'];
-        $reference = (string) $psResponse['reference'];
+        // The shop's own order reference; the ticket takes the till's next number below.
+        $psReference = (string) $psResponse['reference'];
         $sagaError = false;
         $alreadyRecorded = false;
         try {
             $leftover = is_array($psResponse['leftover_voucher'] ?? null) ? $psResponse['leftover_voucher'] : null;
-            $alreadyRecorded = $this->withCouponOrderLock($psOrderId, function () use ($psOrderId, $userId, $reference, $payable, $paymentMethod, $amountTendered, $changeDue, $cashContext, $lines, $quote, $cashCollected, $cardCollected, $requestId, $leftover, $paidPerLine): bool {
+            $alreadyRecorded = $this->withCouponOrderLock($psOrderId, function () use ($numberer, $terminalId, $psOrderId, $userId, $psReference, $payable, $paymentMethod, $amountTendered, $changeDue, $cashContext, $lines, $quote, $cashCollected, $cardCollected, $requestId, $leftover, $paidPerLine): bool {
                 // CashSessionService and this service share the configured TPV
                 // DBAL connection. Its public mutation helper correctly rejects
                 // nested transactions, so keep these three local writes on the
                 // same connection and transaction here.
-                return $this->conn->transactional(function () use ($psOrderId, $userId, $reference, $payable, $paymentMethod, $amountTendered, $changeDue, $cashContext, $lines, $quote, $cashCollected, $cardCollected, $requestId, $leftover, $paidPerLine): bool {
+                return $this->conn->transactional(function () use ($numberer, $terminalId, $psOrderId, $userId, $psReference, $payable, $paymentMethod, $amountTendered, $changeDue, $cashContext, $lines, $quote, $cashCollected, $cardCollected, $requestId, $leftover, $paidPerLine): bool {
                     if ($this->conn->fetchOne('SELECT 1 FROM order_meta WHERE ps_order_id = ?', [$psOrderId]) !== false) {
                         return true;
                     }
                     $leftoverBreakdown = $leftover !== null ? $this->recordLeftoverVoucher($leftover, $cashContext, $userId) : null;
                     if ($cashCollected > 0) {
-                        // Same lock order as refunds: session before the fiscal chain.
+                        // Same lock order as refunds: session, number counter, fiscal chain.
                         $this->lockCouponSession($cashContext);
                     }
+                    // Dated now, not before the shop answered: the number's year is the ticket's.
+                    $reference = $numberer->next($terminalId, new \DateTimeImmutable());
                     $this->insertOrderMeta($psOrderId, $userId, $reference, $payable, $paymentMethod, $amountTendered, $changeDue, $cashContext, $lines, [
                         'gross_total' => round((float) $quote['before_discount_total'], 2),
                         'discount_amount' => round((float) $quote['discount_amount'], 2),
                         'payable' => $payable,
                         'cash_collected' => $cashCollected,
                         'card_collected' => $cardCollected,
-                    ], self::tender($paymentMethod, $cashCollected, $cardCollected), true, $requestId, $leftoverBreakdown, null, $paidPerLine);
+                    ], self::tender($paymentMethod, $cashCollected, $cardCollected), true, $requestId, $leftoverBreakdown, null, $paidPerLine, $psReference);
                     if ($cashCollected > 0) {
                         $this->insertCouponCashMovement($cashContext, $userId, $cashCollected, $psOrderId);
                     }
@@ -649,10 +661,12 @@ class CheckoutService
 
         if ($sagaError) {
             // Do not include the bearer coupon code or quote in this best-effort log.
-            $this->logCheckoutOrphan($psOrderId, $reference, $paymentMethod, $payable, ['coupon_checkout' => true]);
+            $this->logCheckoutOrphan($psOrderId, $psReference, $paymentMethod, $payable, ['coupon_checkout' => true]);
         }
 
-        $terminalId = (int) ($cashContext['terminal_id'] ?? 1);
+        $sale = $sagaError ? false : $this->conn->fetchAssociative('SELECT id, reference, payment_breakdown FROM order_meta WHERE ps_order_id = ?', [$psOrderId]);
+        // Not stored here: the shop's reference is the only one there is to reconcile with.
+        $reference = $sale !== false && $sale['reference'] !== null ? (string) $sale['reference'] : $psReference;
         $print = null;
         if (!$sagaError && !$alreadyRecorded) {
             $print = $this->printForAgent($cashContext, $terminalId, $psOrderId);
@@ -671,7 +685,6 @@ class CheckoutService
             $this->cart->clear();
         }
 
-        $sale = $sagaError ? false : $this->conn->fetchAssociative('SELECT id, payment_breakdown FROM order_meta WHERE ps_order_id = ?', [$psOrderId]);
         $orderId = $sale !== false ? $sale['id'] : false;
         $saleBreakdown = $sale !== false ? json_decode((string) $sale['payment_breakdown'], true) : null;
 
@@ -1200,6 +1213,7 @@ class CheckoutService
         ?array $leftoverVoucher = null,
         ?array $ticketDiscount = null,
         ?array $paidPerLine = null,
+        ?string $psReference = null,
     ): int {
         try {
             $breakdownLines = [];
@@ -1263,11 +1277,14 @@ class CheckoutService
                 // The ticket code; a PrestaShop reference longer than the column stays in payment_breakdown only.
                 'reference' => strlen($reference) <= 9 && $reference !== '' ? $reference : null,
                 'ps_order_id' => $psOrderId,
+                // The column holds PrestaShop's 9 characters; payment_breakdown keeps a longer one.
+                'ps_reference' => $psReference !== null && $psReference !== '' && strlen($psReference) <= 9 ? $psReference : null,
                 'terminal_id' => (int) ($cashContext['terminal_id'] ?? 1),
                 'session_id' => (int) ($cashContext['session_id'] ?? 0),
                 'user_id' => $userId,
                 'payment_breakdown' => json_encode([
                     'reference' => $reference,
+                ] + ($psReference !== null && $psReference !== '' ? ['ps_reference' => $psReference] : []) + [
                     'total' => $total,
                     'payment_method' => $paymentMethod,
                     'amount_tendered' => $amountTendered,

@@ -141,7 +141,7 @@ final class FiscalJournalIssuingPathsMySqlIntegrationTest extends TestCase
         $this->assertSame(['order_meta', 'sale_line', 'movement', 'transfer_payment', 'outbox', 'session', 'exchange'], array_keys($rows));
     }
 
-    public function testCouponSaleIsNumberedByTheShopWithoutACounter(): void
+    public function testCouponSaleTakesTheNextTicketNumberAndKeepsTheShopReference(): void
     {
         $client = $this->createMock(PsOrderClient::class);
         $client->method('verifyCouponQuote')->willReturn([
@@ -158,9 +158,12 @@ final class FiscalJournalIssuingPathsMySqlIntegrationTest extends TestCase
         $this->flush(1);
 
         [$line] = $this->assertJournalMatchesDatabase();
-        $this->assertSame('XKBKNABJK', $line['fiscal_record']['number']);
-        $this->assertSame('PS', $line['series']);
-        $this->assertNull($line['counter']);
+        $number = $result['reference'];
+        $this->assertMatchesRegularExpression('/^[A-Z]\d{8}$/', $number);
+        $this->assertSame($number, $line['fiscal_record']['number']);
+        $this->assertSame([$number, 'XKBKNABJK'], [$line['rows']['order_meta']['reference'], $line['rows']['order_meta']['ps_reference']]);
+        $this->assertSame(substr($number, 0, 3), $line['series']);
+        $this->assertSame(['ticket_sequence', $number[0], (int) substr($number, 3)], [$line['counter']['table'], $line['counter']['letter'], $line['counter']['number']]);
         $rows = $line['rows'];
         $this->assertSame((int) $result['order_id'], (int) $rows['order_meta']['id']);
         $this->assertSame($this->connection->fetchAllAssociative('SELECT * FROM movement WHERE ps_order_id = ?', [947101]), $rows['movement']);

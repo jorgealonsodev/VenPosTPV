@@ -16,10 +16,14 @@ use VenPosTPV\Service\Cash\TerminalService;
 use VenPosTPV\Service\Checkout\CheckoutService;
 use VenPosTPV\Service\Checkout\Exception\CheckoutException;
 use VenPosTPV\Service\Checkout\PsOrderClient;
+use VenPosTPV\Service\Invoice\InvoiceException;
+use VenPosTPV\Service\Invoice\InvoiceIssuer;
 use VenPosTPV\Service\Print\PrinterService;
+use VenPosTPV\Service\Refund\OrderSearchService;
 use VenPosTPV\Service\Sale\TicketNumberer;
 use VenPosTPV\Service\Sync\Outbox;
 use VenPosTPV\Service\Sync\OutboxSyncTrigger;
+use VenPosTPV\Tests\Integration\Service\Invoice\InvoiceFixtures;
 use VenPosTPV\Tests\Support\TestDatabase;
 
 /**
@@ -142,11 +146,102 @@ final class CouponOfflineMySqlIntegrationTest extends TestCase
 
         $this->assertSame(1, $orders);
         $this->assertSame(self::PS_ORDER, $result['ps_order_id']);
-        $this->assertSame('XKBKNABJK', $result['reference']);
+        $number = TicketNumberer::format(self::LETTER, (int) date('Y'), 1);
+        $this->assertSame($number, $result['reference'], 'the next number of the till, not the shop order reference');
+        $this->assertSame(['reference' => $number, 'ps_reference' => 'XKBKNABJK'], $this->connection->fetchAssociative('SELECT reference, ps_reference FROM order_meta WHERE id = ?', [$result['order_id']]));
+        $this->assertSame($number, $this->connection->fetchOne("SELECT number FROM fiscal_record WHERE order_id = ? AND invoice_type = 'F2'", [$result['order_id']]));
         $this->assertTrue($result['synced']);
         $this->assertSame(10.0, $result['total']);
         $this->assertFalse($result['saga_error']);
-        $this->assertSame(['sales' => 1, 'movements' => 1, 'outbox' => 0, 'stock' => 4, 'numbers' => 0], $this->ledger(), 'no outbox row and no ticket number: PrestaShop already has it');
+        $this->assertSame(['sales' => 1, 'movements' => 1, 'outbox' => 0, 'stock' => 4, 'numbers' => 1], $this->ledger(), 'no outbox row: PrestaShop already has it');
+    }
+
+    /** The shop answers the same order again (a lost answer): one sale, one number, and the answer repeats it. */
+    public function testTheSameShopOrderNeverTakesASecondNumber(): void
+    {
+        $orders = 0;
+        $service = $this->service($this->onlineClient($orders));
+        $first = $service->createOrder(1, $this->cart() + ['cash_amount' => 10.0], 'cash', 10.0);
+        $again = $service->createOrder(1, $this->cart() + ['cash_amount' => 10.0], 'cash', 10.0);
+
+        $this->assertSame(2, $orders);
+        $this->assertSame([$first['reference'], $first['order_id']], [$again['reference'], $again['order_id']]);
+        $this->assertSame([1, 1], [$this->ledger()['sales'], $this->ledger()['numbers']]);
+    }
+
+    /** Part of the shop's reference finds the sale, also one longer than the column (a shop with its own references). */
+    public function testTheSaleIsFoundByTheShopReference(): void
+    {
+        $client = $this->createMock(PsOrderClient::class);
+        $client->method('verifyCouponQuote')->willReturn($this->quote());
+        $client->method('createCouponOrder')->willReturn(['order_id' => self::PS_ORDER, 'reference' => 'WEB-2026-XKBKNABJK', 'total_paid' => 10.0]);
+        $sale = $this->service($client)->createOrder(1, $this->cart() + ['cash_amount' => 10.0], 'cash', 10.0);
+
+        $this->assertFalse($sale['saga_error']);
+        foreach (['XKBKN', 'WEB-2026-XKBKNABJK', $sale['reference']] as $text) {
+            $this->assertCount(1, (new OrderSearchService($this->connection))->search(['reference' => $text]), $text);
+        }
+    }
+
+    public function testATillWithoutLetterIsRefusedBeforeTheShopIsCalled(): void
+    {
+        $this->connection->executeStatement('UPDATE terminal SET ticket_letter = NULL WHERE id = ?', [self::TERMINAL_ID]);
+        $orders = 0;
+        try {
+            $this->service($this->onlineClient($orders))->createOrder(1, $this->cart() + ['cash_amount' => 10.0], 'cash', 10.0);
+            $this->fail('A till without a letter cannot number the ticket');
+        } catch (CheckoutException $e) {
+            $this->assertStringContainsString('no tiene letra de ticket', $e->getMessage());
+        }
+        $this->assertSame(0, $orders, 'the coupon is not spent');
+        $this->assertSame(0, $this->ledger()['sales']);
+    }
+
+    public function testACouponSaleIsRedeemedForAFullInvoice(): void
+    {
+        $orders = 0;
+        $sale = $this->service($this->onlineClient($orders))->createOrder(1, $this->cart() + ['cash_amount' => 10.0], 'cash', 10.0);
+
+        $invoice = $this->redeem((int) $sale['order_id']);
+
+        $this->assertSame([$sale['reference'], 10.0], [$invoice['replaced_reference'], $invoice['total']]);
+    }
+
+    /** Coupon sales made before they had a till number: their F2 record holds the shop's reference. */
+    public function testAnOlderCouponSaleIsRedeemedByTheNumberItWasIssuedWith(): void
+    {
+        $orders = 0;
+        $sale = $this->service($this->onlineClient($orders))->createOrder(1, $this->cart() + ['cash_amount' => 10.0], 'cash', 10.0);
+        $c = $this->connection;
+        $c->executeStatement('UPDATE order_meta SET reference = ps_reference, ps_reference = NULL WHERE id = ?', [$sale['order_id']]);
+        try {
+            $this->redeem((int) $sale['order_id']);
+            $this->fail('No ticket was issued with that number');
+        } catch (InvoiceException $e) {
+            $this->assertStringContainsString('no tiene número de ticket', $e->getMessage());
+        }
+
+        $record = $c->fetchAssociative("SELECT * FROM fiscal_record WHERE order_id = ? AND invoice_type = 'F2'", [$sale['order_id']]);
+        // The records are immutable: emptied with DDL to hold the one an older version wrote.
+        $c->executeStatement('TRUNCATE TABLE fiscal_record');
+        try {
+            $c->insert('fiscal_record', ['number' => 'XKBKNABJK'] + $record);
+
+            $this->assertSame('XKBKNABJK', $this->redeem((int) $sale['order_id'])['replaced_reference']);
+        } finally {
+            $c->executeStatement('TRUNCATE TABLE fiscal_record');
+            $c->executeStatement('UPDATE fiscal_chain SET last_record_id = NULL, last_hash = NULL WHERE id = 1');
+        }
+    }
+
+    /** @return array<string, mixed> */
+    private function redeem(int $orderId): array
+    {
+        $this->connection->update('terminal', ['legal_name' => 'Tienda Ejemplo', 'store_address' => 'Calle Mayor 1', 'tax_id' => InvoiceFixtures::SHOP_NIF], ['id' => self::TERMINAL_ID]);
+        $this->connection->executeStatement('DELETE FROM customer WHERE email LIKE ?', ['coupon-sale' . InvoiceFixtures::EMAIL_DOMAIN]);
+        $customer = (new InvoiceFixtures($this->connection))->customer('coupon-sale');
+
+        return (new InvoiceIssuer($this->connection))->redeem($orderId, $customer, self::TERMINAL_ID, 1, false, null, new \DateTimeImmutable())['invoice'];
     }
 
     public function testCouponOfflineIsRefusedWithNothingBookedAndTheSaleWithoutItIsChargedLocally(): void
@@ -196,6 +291,6 @@ final class CouponOfflineMySqlIntegrationTest extends TestCase
         $this->assertTrue($again['replayed']);
         $this->assertFalse($first['replayed']);
         $this->assertSame('coupon-attempt-7', $this->connection->fetchOne('SELECT request_id FROM order_meta WHERE id = ?', [$first['order_id']]));
-        $this->assertSame(['sales' => 1, 'movements' => 1, 'outbox' => 0, 'stock' => 4, 'numbers' => 0], $this->ledger());
+        $this->assertSame(['sales' => 1, 'movements' => 1, 'outbox' => 0, 'stock' => 4, 'numbers' => 1], $this->ledger());
     }
 }

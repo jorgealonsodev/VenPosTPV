@@ -79,7 +79,7 @@ final class FreeItemCouponMySqlIntegrationTest extends TestCase
     private function clean(): void
     {
         $c = $this->connection;
-        $c->executeStatement("DELETE FROM fiscal_record WHERE number = 'XFREECPN'");
+        $c->executeStatement('DELETE FROM fiscal_record WHERE terminal_id = ?', [self::TERMINAL_ID]);
         $c->executeStatement('DELETE FROM movement WHERE session_id = ?', [self::SESSION_ID]);
         $c->executeStatement('DELETE FROM order_meta WHERE session_id = ?', [self::SESSION_ID]);
         $c->executeStatement('DELETE FROM session WHERE id = ?', [self::SESSION_ID]);
@@ -205,7 +205,7 @@ final class FreeItemCouponMySqlIntegrationTest extends TestCase
         $breakdown = json_decode((string) $this->connection->fetchOne('SELECT payment_breakdown FROM order_meta WHERE id = ?', [$sale['order_id']]), true);
         $this->assertEquals([20.0, 6.05, 10.0], array_column($breakdown['lines'], 'paid_total'));
         $this->assertEquals(5.43, $breakdown['tax'], '26.05 € at 21 % (4.52) and 10 € at 10 % (0.91)');
-        $this->assertEquals(['36.05', '5.43'], array_values($this->connection->fetchAssociative("SELECT total, tax_total FROM fiscal_record WHERE number = 'XFREECPN'")));
+        $this->assertEquals(['36.05', '5.43'], array_values($this->connection->fetchAssociative("SELECT total, tax_total FROM fiscal_record WHERE number = ?", [$sale['reference']])));
         $rows = $this->connection->fetchAllAssociative('SELECT paid_amount, vat_rate, vat_amount FROM sale_line WHERE order_id = ? ORDER BY id', [$sale['order_id']]);
         $this->assertEquals([['20.00', '21.00', '3.47'], ['6.05', '21.00', '1.05'], ['10.00', '10.00', '0.91']], array_map('array_values', $rows));
     }

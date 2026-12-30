@@ -700,7 +700,7 @@ class OutboxSync
         }
         $number = (string) ($line['fiscal_record']['number'] ?? '');
         if (!PsJournalClient::fitsNumber($number)) {
-            // Open point O6: a shop order reference with other characters (a coupon sale).
+            // Open point O6: a shop order reference with other characters (an older coupon sale).
             return $this->incident($row, sprintf(
                 'El número %s no cabe en la copia de la tienda (solo letras, cifras y . _ / -, hasta 60): el documento queda solo en el diario del servidor.',
                 json_encode($number, \JSON_UNESCAPED_UNICODE | \JSON_UNESCAPED_SLASHES)
