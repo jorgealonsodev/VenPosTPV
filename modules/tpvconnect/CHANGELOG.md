@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.11.0
+
+- Discounts typed at the till reach the order. `POST /module/tpvconnect/orders` accepts `discount_amount`: euros with VAT taken off the products' total, for a sale without `coupon`. The order gets it as a cart rule of its own («Descuento TPV», one use, for the order's customer, random code, expires within the hour), as PrestaShop's back office does with a discount added by hand: the lines keep their price and `total_paid` is what the customer paid. Until now such an order had the full price. Earlier versions ignore the field.
+- The sale is already charged when it is uploaded, so a discount PrestaShop cannot apply never stops the order: it is created at full price, as before, and the shop's log says so.
+- Upgrade script `upgrade-0.11.0.php`: nothing to change in the shop. Orders already created keep their total.
+
 ## 0.10.0
 
 - Coupons and vouchers on tickets with free items, alone or with catalog lines. `POST /module/tpvconnect/orders` accepts free item lines with `operation: coupon_preview` and with `coupon`; earlier versions answer `422 {"details": {"coupon": "A coupon cannot be used with a free item"}}`, which is how the TPV tells them apart. PrestaShop's own cart rules decide the discount, and the free item counts as any other line.

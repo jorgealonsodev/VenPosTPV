@@ -92,6 +92,8 @@ if (!class_exists('CouponTestState', false)) {
         public static array $lockQueries = [];
         public static ?string $throwOnGetLock = null;
         public static float $payableAdjustment = 0.0;
+        /** $payableAdjustment counts only for carts with a rule. */
+        public static bool $adjustOnlyWithRules = false;
         public static array $totalQueries = [];
         public static int $nextCartId = 1;
         public static int $nextAddressId = 1;
@@ -128,6 +130,8 @@ if (!class_exists('CouponTestState', false)) {
             self::$lockQueries = [];
             self::$throwOnGetLock = null;
             self::$payableAdjustment = 0.0;
+            self::$adjustOnlyWithRules = false;
+            if (class_exists('CartRule', false)) { CartRule::$added = []; CartRule::$addFails = CartRule::$addDies = false; CartRule::$moduleRejects = null; }
             self::$totalQueries = [];
             self::$nextCartId = 1;
             self::$nextAddressId = 1;
@@ -331,6 +335,11 @@ if (!class_exists('Cart', false)) {
             }
             return $this->save();
         }
+        public function removeCartRule(int $idCartRule): bool
+        {
+            $this->cartRules = array_values(array_diff($this->cartRules, [$idCartRule]));
+            return $this->save();
+        }
         public function checkQuantities(bool $returnErrors = false): bool { return true; }
         public function getProducts(): array { return $this->products; }
         public function getCartRules(): array
@@ -395,7 +404,8 @@ if (!class_exists('Cart', false)) {
             if ($type === self::ONLY_DISCOUNTS) {
                 return -$discounts;
             }
-            return max(0, $productsTotal - $discounts + CouponTestState::$payableAdjustment);
+            $adjustment = CouponTestState::$adjustOnlyWithRules && $this->cartRules === [] ? 0.0 : CouponTestState::$payableAdjustment;
+            return max(0, $productsTotal - $discounts + $adjustment);
         }
     }
 }
@@ -412,6 +422,33 @@ if (!class_exists('CartRule', false)) {
         public bool $free_shipping = false;
         public int $gift_product = 0;
         public bool $loaded = false;
+        public array $name = [];
+        public int $id_customer = 0;
+        public int $quantity_per_user = 0;
+        public bool $partial_use = true;
+        public bool $highlight = false;
+        public float $reduction_percent = 0.0;
+        public float $reduction_amount = 0.0;
+        public bool $reduction_tax = false;
+        public int $reduction_currency = 0;
+        /** @var list<self> rules add() stored, in order */
+        public static array $added = [];
+        public static bool $addFails = false;
+        /** add() throws with the rule already in its first table. */
+        public static bool $addDies = false;
+        /** What another module's hook answers for every rule. */
+        public static ?string $moduleRejects = null;
+        public function add(): bool
+        {
+            if (self::$addFails) { return false; }
+            $this->id = 9000 + count(self::$added);
+            if (self::$addDies) { CouponTestState::$rules[$this->code] = ['id' => $this->id, 'reduction' => 0.0, 'date_to' => $this->date_to]; throw new RuntimeException('Duplicate entry'); }
+            self::$added[] = $this;
+            // A percentage rule here is always 100 % of the 100,00 the test cart is worth.
+            CouponTestState::$rules[$this->code] = ['id' => $this->id, 'reduction' => $this->reduction_percent > 0 ? $this->reduction_percent : $this->reduction_amount, 'date_to' => $this->date_to];
+            return true;
+        }
+        public function delete(): bool { unset(CouponTestState::$rules[$this->code]); return true; }
         public function __construct(int $id = 0)
         {
             foreach (CouponTestState::$rules as $code => $rule) {
@@ -433,7 +470,8 @@ if (!class_exists('CartRule', false)) {
         {
             $rule = CouponTestState::$rules[$this->code] ?? null;
             $error = null;
-            if ($rule === null) { $error = 'unknown'; }
+            if (self::$moduleRejects !== null) { $error = self::$moduleRejects; }
+            elseif ($rule === null) { $error = 'unknown'; }
             elseif (!$alreadyInCart && (!$this->active || $this->quantity < 1 || strtotime($this->date_from) > time() || strtotime($this->date_to) < time())) { $error = 'inactive, exhausted, or expired'; }
             elseif (!$alreadyInCart && $context->cart !== null && $context->cart->id > 0 && in_array($this->id, $context->cart->cartRules, true)) { $error = 'already in cart'; }
             elseif (isset($rule['customer_id']) && (int) $context->customer->id !== $rule['customer_id']) { $error = 'customer restricted'; }
@@ -503,7 +541,11 @@ if (!class_exists('OrderState', false)) {
     }
 }
 if (!class_exists('Language', false)) {
-    class Language { public static function getIdByIso(string $iso): int|false { return $iso === 'es' ? 1 : false; } }
+    class Language
+    {
+        public static function getIdByIso(string $iso): int|false { return $iso === 'es' ? 1 : false; }
+        public static function getIDs(bool $active = true, int|false $idShop = false): array { return [1, 2]; }
+    }
 }
 
 if (!class_exists('WebserviceKey', false)) {

@@ -27,7 +27,7 @@ Poder vender algo que no está en el catálogo (un servicio, un arreglo, una cuo
 | Sin conexión | `api.js` encola `/api/checkout` ante un fallo de red y lo reenvía con el mismo `request_id`; el servidor es local primero. | `public/assets/js/api.js:1-80`; `CheckoutService::replayedSale`, `:149` |
 | Roles | La sesión guarda `role` = `admin` o `cashier`. | `AuthController.php:139`, `:276` |
 
-Consecuencia: hoy no existe ninguna línea sin producto, y el total del pedido en PrestaShop **ya no coincide** con el del ticket cuando hay descuentos manuales. El artículo libre no debe empeorar eso, pero tampoco lo arregla (fuera de alcance).
+Consecuencia: hoy no existe ninguna línea sin producto, y el total del pedido en PrestaShop **ya no coincide** con el del ticket cuando hay descuentos manuales. El artículo libre no debe empeorar eso, pero tampoco lo arregla (fuera de alcance). Lo arregla TPV Connect 0.11.0: ver «Descuentos manuales» en `docs/outbox-sync.md`.
 
 ## 3. Requisitos
 
@@ -83,7 +83,7 @@ PrestaShop calcula el IVA de cada línea con la regla de impuestos del producto 
    - En los dos últimos casos se prepara **una sola vez**: si la tienda vuelve a rechazar la venta con los productos recién preparados, la fila pasa a **incidencia** con la respuesta de la tienda.
 4. El módulo, para cada línea libre: añade el hueco al carrito y crea un precio específico **solo para ese carrito** (`SpecificPrice` con `id_cart`, `id_product`, `id_product_attribute`, `price` = neto con 6 decimales, `reduction = 0`). Después de `validateOrder` cambia `order_detail.product_name` por el concepto y borra los precios específicos del carrito.
 5. Más de 20 artículos libres del mismo tipo en un ticket: el cobro lo rechaza con 422 («Máximo 20 artículos libres del mismo IVA por ticket»).
-6. En el back office el pedido se ve con la referencia del ticket, una línea por artículo libre con su concepto, el IVA correcto y el importe sin descuento manual (igual que las líneas de catálogo hoy).
+6. En el back office el pedido se ve con la referencia del ticket, una línea por artículo libre con su concepto, el IVA correcto y el importe sin descuento manual (igual que las líneas de catálogo). Desde TPV Connect 0.11.0 el descuento manual sale aparte, como «Descuento TPV», y el total es el cobrado.
 
 Alternativa descartada: subir el pedido sin esas líneas y anotarlas en un mensaje. El total y el IVA del pedido no cuadrarían con el ticket y no se podría devolver la línea en PrestaShop (ver P1).
 
@@ -151,7 +151,7 @@ Lo que paga cada línea lo dice la tienda en la vista previa (`lines` del presup
 - Crear el producto de verdad en PrestaShop desde el TPV.
 - Artículos libres con talla, color, código de barras o etiqueta.
 - Precios negativos (un «descuento libre» se hace con el descuento de ticket).
-- Subir a PrestaShop los descuentos manuales (problema ya existente, sección 2).
+- Subir a PrestaShop los descuentos manuales (problema ya existente, sección 2). Hecho aparte en TPV Connect 0.11.0.
 
 ## 6. Criterios de aceptación
 1. Un artículo libre «Arreglo de bañador», 12,00 €, IVA 21 %, cantidad 1: se cobra, aparece en el ticket y el IVA del ticket y del registro `F2` es 2,08 € (12,00 − 12,00/1,21 = 2,0826).
