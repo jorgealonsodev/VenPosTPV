@@ -9,7 +9,7 @@ const SaleScreen = {
     emits: ['cashClose', 'notify'],
     setup(props, { emit }) {
         const { session, toggleTheme, logout } = useSession;
-        const { cart, add, remove, updateQty, clear, applyDiscount, setCustomer } = useCart;
+        const { cart, add, remove, updateQty, clear, applyDiscount, applyLineDiscount, setCustomer } = useCart;
         const { catalog, setSearch, setCategory, loadMore, setOnlyInStock, setSearchInCategory } = useCatalog;
         const {
             state: parkedState,
@@ -256,6 +256,15 @@ const SaleScreen = {
             notify('Descuento aplicado', 'var(--amber)');
         }
 
+        const discountLineId = Vue.ref(null);
+        const discountLine = Vue.computed(() => cart.lines.find((l) => l.id === discountLineId.value) || null);
+
+        function handleLineDiscount(type, value) {
+            applyLineDiscount(discountLineId.value, type, value);
+            discountLineId.value = null;
+            notify(value > 0 ? 'Descuento aplicado al producto' : 'Descuento del producto quitado', 'var(--amber)');
+        }
+
         function handleCustomer(c) {
             setCustomer(c);
             showCustomer.value = false;
@@ -397,6 +406,7 @@ const SaleScreen = {
             hasOpenSession, printAgentNotice, hasPrintNotice,
             toggleTheme,
             setSearch, setCategory, loadMore, setOnlyInStock, setSearchInCategory,
+            discountLineId, discountLine, handleLineDiscount,
             addProduct, remove, updateQty,
             shareOrder, handlePaymentComplete, handlePark, confirmParkTicket, handleVoid, confirmVoid, cancelVoid, handleReprint, handleGiftTicket,
             handleDiscount, handleCustomer,
@@ -577,6 +587,7 @@ const SaleScreen = {
                         @update-qty="updateQty"
                         @show-payment="showPayment = true"
                         @show-discount="showDiscount = true"
+                        @show-line-discount="discountLineId = $event"
                         :free-item-allowed="freeItemAllowed"
                         @show-free-item="showFreeItem = true"
                         @show-customer="showCustomer = true"
@@ -647,6 +658,7 @@ const SaleScreen = {
 
             <!-- Discount Modal -->
             <discount-modal v-if="showDiscount" @apply="handleDiscount" @close="showDiscount = false" />
+            <discount-modal v-if="discountLine" :line="discountLine" @apply="handleLineDiscount" @close="discountLineId = null" />
 
             <!-- Free item (docs/prd/articulo-libre.md A1) -->
             <free-item-modal v-if="showFreeItem && freeItemAllowed" :settings="freeItemSettings" @close="showFreeItem = false" />

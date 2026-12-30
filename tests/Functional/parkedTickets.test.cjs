@@ -297,7 +297,25 @@ async function testRestoreShowsTheProductImagesAgain() {
     assert.equal(useCart.cart.lines[1].image_url, 'https://shop.test/img/300-7.jpg', 'a ticket parked without images gets the combination image from the catalog');
 }
 
+async function testRestoreKeepsTheLineDiscountAsTyped() {
+    const { useCart, useParkedTickets } = loadEnvironment({
+        initialParkedStorage: JSON.stringify([{
+            id: 12, client_ref: 'parked_disc', note: '', cashier_name: 'Ana', customer: null, discount: null, total: 42, created_at: '2026-12-30 19:00:00',
+            lines: [{ id: 'l_a', free_item: true, concept: 'ENERGY', name: 'ENERGY', vat_rate: 21, product_id: 0, price: 45, qty: 1, discount: 3 / 45 * 100, discount_type: 'amt', discount_value: 3 }],
+        }]),
+    });
+    await useParkedTickets.restoreWithSwap(useParkedTickets.state.tickets[0], useCart, 'Ana');
+
+    const line = useCart.cart.lines[0];
+    assert.equal(line.discount_type, 'amt');
+    assert.equal(line.discount_value, 3);
+    assert.equal(useCart.cart.total, 42);
+    useCart.updateQty(line.id, 1);
+    assert.equal(useCart.cart.total, 87, 'still 3 € off the whole line');
+}
+
 async function main() {
+    await testRestoreKeepsTheLineDiscountAsTyped();
     await testParkPersistsToLocalStorageAndServerWithOptionalNote();
     await testParkFallsBackToLocalStorageWhenServerFailsAndSyncsOnRefresh();
     await testRestoreSwapsActiveCartByAutoParkingCurrentCartAndPreservingDiscount();
@@ -305,7 +323,7 @@ async function main() {
     await testRestoreReplacesTheParkedPriceSnapshotWithTheCatalogPrice();
     await testRestoreKeepsTheParkedPriceWhenTheCatalogCannotBeRead();
     await testRestoreShowsTheProductImagesAgain();
-    console.log('parkedTickets functional harness: 7 passed');
+    console.log('parkedTickets functional harness: 8 passed');
 }
 
 main().catch((error) => {

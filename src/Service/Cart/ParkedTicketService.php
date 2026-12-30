@@ -6,6 +6,7 @@ namespace VenPosTPV\Service\Cart;
 
 use Doctrine\DBAL\Connection;
 use VenPosTPV\Service\Checkout\FreeItemLine;
+use VenPosTPV\Service\Checkout\LineDiscount;
 
 class ParkedTicketService
 {
@@ -80,6 +81,7 @@ class ParkedTicketService
             if (\is_string($image) && \strlen($image) <= 500 && preg_match('#^https?://#i', $image) === 1) {
                 $normalized['image_url'] = $image;
             }
+            $normalized += LineDiscount::typed($line);
             // docs/prd/articulo-libre.md A9: a free item keeps its concept and VAT rate;
             // the checkout validates them again when the ticket is charged.
             if (FreeItemLine::isFree($line)) {

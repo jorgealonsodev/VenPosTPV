@@ -23,12 +23,14 @@ function block(query) {
 test('ticket controls have class hooks the touch rules can reach', () => {
     assert.equal((ticket.match(/class="ticket-qty-btn"/g) || []).length, 2, 'minus and plus');
     assert.match(ticket, /<button @click="\$emit\('remove', line\.id\)"\s+class="ticket-remove-btn"/);
+    assert.match(ticket, /<button @click="\$emit\('showLineDiscount', line\.id\)"\s+class="ticket-discount-btn"/);
     assert.match(ticket, /<div class="ticket-actions"/);
     assert.match(ticket, /<button @click="\$emit\('showCustomer'\)"\s+class="ticket-customer-btn"/);
 });
 
 test('on touch screens and narrow widths the sale controls are at least 44px', () => {
     const touch = block('(pointer: coarse), (max-width: 1023px)');
+    assert.match(touch, /\.ticket-discount-btn,\s*\.ticket-qty-btn/);
     assert.match(touch, /\.ticket-qty-btn,\s*\.ticket-remove-btn\s*\{[^}]*width:\s*44px !important;[^}]*height:\s*44px !important/);
     assert.match(touch, /\.ticket-actions > button\s*\{[^}]*min-height:\s*44px/);
     assert.match(touch, /\.ticket-customer-btn\s*\{[^}]*min-height:\s*44px/);

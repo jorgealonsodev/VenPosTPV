@@ -80,7 +80,7 @@ final class FreeItemLine
             'vat_rate' => $rate,
             'price_net' => round($price / (1 + $rate / 100), 6),
             'discount' => max(0.0, min(100.0, (float) ($line['discount'] ?? 0))),
-        ];
+        ] + LineDiscount::typed($line);
     }
 
     /**

@@ -5,7 +5,7 @@ const TicketPanel = {
     // stockByKey: local stock by "<product>:<combination>" of what the sale screen added.
     // freeItemAllowed: show «Artículo libre» (docs/prd/articulo-libre.md A1.1).
     props: ['cart', 'stockByKey', 'freeItemAllowed'],
-    emits: ['remove', 'updateQty', 'showPayment', 'showDiscount', 'showCustomer', 'showFreeItem', 'park', 'void'],
+    emits: ['remove', 'updateQty', 'showPayment', 'showDiscount', 'showLineDiscount', 'showCustomer', 'showFreeItem', 'park', 'void'],
     setup(props) {
         const totalLines = Vue.computed(() => {
             return props.cart.lines.reduce((s, l) => s + (l.qty || 1), 0);
@@ -22,7 +22,16 @@ const TicketPanel = {
         // Spanish money format: 68,78 €
         const eur = (n) => (Number(n) || 0).toFixed(2).replace('.', ',') + ' €';
 
-        return { totalLines, outOfStock, eur };
+        /** «-10 %» or «-3,00 €», as the cashier typed it. */
+        function lineDiscountLabel(line) {
+            if (line.discount_type === 'amt') {
+                return '-' + eur((line.price || 0) * (line.qty || 1) * line.discount / 100);
+            }
+            const pct = line.discount_type === 'pct' ? line.discount_value : line.discount;
+            return '-' + String(Math.round(Number(pct) * 100) / 100).replace('.', ',') + ' %';
+        }
+
+        return { totalLines, outOfStock, eur, lineDiscountLabel };
     },
     template: `
         <div style="display:flex; flex-direction:column; height:100%; overflow:hidden;">
@@ -76,9 +85,13 @@ const TicketPanel = {
                             <icon name="plus" :size="12" />
                         </button>
                         <span style="color:var(--text3); font-size:11px; font-family:'IBM Plex Mono';">× {{ eur(Number(line.price)) }}</span>
-                        <span v-if="line.discount > 0" style="font-size:10px; background:var(--amber-bg); color:var(--amber); padding:2px 5px; border-radius:4px;">-{{ line.discount }}%</span>
+                        <span v-if="line.discount > 0" style="font-size:10px; background:var(--amber-bg); color:var(--amber); padding:2px 5px; border-radius:4px; white-space:nowrap;">{{ lineDiscountLabel(line) }}</span>
+                        <button @click="$emit('showLineDiscount', line.id)" class="ticket-discount-btn" aria-label="Descuento de este producto" title="Descuento de este producto"
+                            style="margin-left:auto; width:26px; height:26px; border-radius:6px; border:1px solid var(--border); background:var(--surface); cursor:pointer; color:var(--text2); display:flex; align-items:center; justify-content:center; flex-shrink:0;">
+                            <icon name="tag" :size="12" />
+                        </button>
                         <button @click="$emit('remove', line.id)" class="ticket-remove-btn" aria-label="Quitar del ticket"
-                            style="margin-left:auto; width:26px; height:26px; border-radius:6px; border:none; background:transparent; cursor:pointer; color:var(--text3); display:flex; align-items:center; justify-content:center;">
+                            style="width:26px; height:26px; border-radius:6px; border:none; background:transparent; cursor:pointer; color:var(--text3); display:flex; align-items:center; justify-content:center;">
                             <icon name="trash" :size="13" />
                         </button>
                     </div>

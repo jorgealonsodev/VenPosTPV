@@ -73,6 +73,12 @@ class TicketDataResolver
             $lineTotal = isset($line['line_total']) ? (float) $line['line_total'] : 0.0;
             $pct = $discountPcts[$index] ?? 0.0;
             $lineDiscount = $pct > 0 ? round($lineTotal * $pct / 100, 2) : 0.0;
+            if (is_numeric($line['discount_amount'] ?? null)) {
+                // Stored to the cent with the sale; the percentage is null when an amount was typed.
+                $lineDiscount = round((float) $line['discount_amount'], 2);
+                $pct = (float) ($line['discount_pct'] ?? 0);
+            }
+            $paid = is_numeric($line['paid_total'] ?? null) ? round((float) $line['paid_total'], 2) : null;
             $netSum += $lineTotal - $lineDiscount;
             $lines[] = new TicketLine(
                 name: isset($line['name']) && \is_string($line['name']) ? $line['name'] : 'Producto',
@@ -81,6 +87,8 @@ class TicketDataResolver
                 lineTotal: $lineTotal,
                 discountPct: $pct,
                 discountAmount: $lineDiscount,
+                ticketDiscountShare: $paid !== null ? max(0.0, round($lineTotal - $lineDiscount - $paid, 2)) : 0.0,
+                paidTotal: $paid,
             );
         }
 

@@ -152,6 +152,41 @@ final class SaleLineMySqlIntegrationTest extends TestCase
         ], $rows);
     }
 
+    /** 3 € off one line: the ticket shows exactly 3,00 on it, and the other line keeps (and refunds) its full price. */
+    public function testAnAmountDiscountOnOneLineStaysOnThatLineToTheCent(): void
+    {
+        $this->connection->executeStatement('UPDATE catalog_product SET price_ttc = 520, price_net = 429.752066 WHERE id = ?', [self::SHIRT]);
+        $cart = [
+            'lines' => [
+                ['product_id' => self::SHIRT, 'id_product_attribute' => 0, 'qty' => 1, 'price' => 520.00, 'discount' => 120 / 520 * 100, 'discount_type' => 'amt', 'discount_value' => 120, 'name' => 'Camiseta'],
+                ['product_id' => self::BOOK, 'id_product_attribute' => 0, 'qty' => 1, 'price' => 11.00, 'name' => 'Libro'],
+            ],
+            'total' => 411.00,
+        ];
+        $result = $this->service()->createOrder(7, $cart, 'cash', 411.0);
+
+        $this->assertSame(['400.00', '11.00'], $this->connection->fetchFirstColumn('SELECT paid_amount FROM sale_line WHERE order_id = ? ORDER BY line_index', [$result['order_id']]));
+        $ticket = (new TicketDataResolver($this->connection, new TicketVerificationService('secret', 'https://tpv.test'), 'Tienda', ''))->resolve(TicketDataResolver::saleKey((int) $result['order_id']));
+        $this->assertSame(120.0, $ticket->lines[0]->discountAmount);
+        $this->assertSame(0.0, $ticket->lines[0]->discountPct, 'an amount shows no percentage');
+        $this->assertSame(0.0, $ticket->lines[1]->discountAmount);
+        $this->assertSame(0.0, $ticket->ticketDiscount);
+    }
+
+    public function testAPercentageDiscountShowsTheTypedPercentageAndTheCentsTakenOff(): void
+    {
+        $this->connection->executeStatement('UPDATE catalog_product SET price_ttc = 9.99, price_net = 8.256198 WHERE id = ?', [self::SHIRT]);
+        $cart = [
+            'lines' => [['product_id' => self::SHIRT, 'id_product_attribute' => 0, 'qty' => 1, 'price' => 9.99, 'discount' => 1.50 / 9.99 * 100, 'discount_type' => 'pct', 'discount_value' => 15, 'name' => 'Camiseta']],
+            'total' => 8.49,
+        ];
+        $result = $this->service()->createOrder(7, $cart, 'cash', 8.49);
+
+        $this->assertSame('15.00', (string) $this->connection->fetchOne('SELECT line_discount_pct FROM sale_line WHERE order_id = ?', [$result['order_id']]));
+        $ticket = (new TicketDataResolver($this->connection, new TicketVerificationService('secret', 'https://tpv.test'), 'Tienda', ''))->resolve(TicketDataResolver::saleKey((int) $result['order_id']));
+        $this->assertSame([15.0, 1.5, 0.0], [$ticket->lines[0]->discountPct, $ticket->lines[0]->discountAmount, $ticket->ticketDiscount]);
+    }
+
     public function testALineThatCannotBeWrittenLeavesNoSaleMovementFiscalRecordOrUpload(): void
     {
         $fiscalBefore = (int) $this->connection->fetchOne('SELECT COUNT(*) FROM fiscal_record');
