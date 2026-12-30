@@ -1208,7 +1208,8 @@ class CheckoutService
                 $qty = (int) ($line['qty'] ?? $line['quantity'] ?? 1);
                 $price = (float) ($line['price'] ?? 0);
                 $lineDiscount = max(0.0, min(100.0, (float) ($line['discount'] ?? 0)));
-                $netTotals[] = $qty * $price * (1 - $lineDiscount / 100);
+                $netTotal = $qty * $price * (1 - $lineDiscount / 100);
+                $netTotals[] = $netTotal;
                 $breakdownLines[] = (FreeItemLine::isFree($line) ? ['free_item' => true] : []) + [
                     'name' => (string) ($line['name'] ?? 'Producto'),
                     'product_id' => (int) ($line['product_id'] ?? $line['id'] ?? 0),
@@ -1216,7 +1217,7 @@ class CheckoutService
                     'qty' => $qty,
                     'price' => $price,
                     'line_total' => round($qty * $price, 2),
-                ];
+                ] + LineDiscount::stored($line, round($qty * $price, 2), $netTotal);
             }
 
             // What the customer actually paid per line: line discounts, then the cart
@@ -1247,7 +1248,7 @@ class CheckoutService
             foreach ($breakdownLines as $index => $breakdownLine) {
                 $saleLines[] = $breakdownLine + [
                     'price_net' => $lines[$index]['price_net'] ?? null,
-                    'discount' => max(0.0, min(100.0, (float) ($lines[$index]['discount'] ?? 0))),
+                    'discount' => $breakdownLine['discount_pct'] ?? max(0.0, min(100.0, (float) ($lines[$index]['discount'] ?? 0))),
                 ];
                 $rate = FreeItemLine::isFree($lines[$index])
                     ? (float) $lines[$index]['vat_rate']

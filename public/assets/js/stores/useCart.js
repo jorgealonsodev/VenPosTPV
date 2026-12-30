@@ -38,9 +38,25 @@ const useCart = (function () {
         }));
     }
 
+    /**
+     * A line discount is stored as typed (discount_type, discount_value); `discount`
+     * is the percentage the server charges with, derived here so the line always
+     * loses a whole number of cents, also after a change of quantity or price. An
+     * amount is off the whole line, never more than the line is worth.
+     */
+    function refreshLineDiscount(line) {
+        if (!line.discount_type) return;
+        const gross = Math.round((parseFloat(line.price) || 0) * (parseInt(line.qty, 10) || 1) * 100) / 100;
+        const value = Number(line.discount_value) || 0;
+        const off = line.discount_type === 'amt' ? value : gross * value / 100;
+        const cents = Math.min(gross, Math.round((off + 1e-9) * 100) / 100);
+        line.discount = gross > 0 ? cents / gross * 100 : 0;
+    }
+
     function recalc() {
         let sub = 0;
         cart.lines.forEach(line => {
+            refreshLineDiscount(line);
             const price = parseFloat(line.price) || 0;
             const qty = parseInt(line.qty, 10) || 1;
             const disc = parseFloat(line.discount) || 0;
@@ -223,6 +239,25 @@ const useCart = (function () {
         save();
     }
 
+    /** Discount of one line: a percentage, or an amount off the whole line. 0 removes it. */
+    function applyLineDiscount(lineId, type, value) {
+        const line = cart.lines.find(l => l.id === lineId);
+        if (!line) return;
+        const amount = type === 'amt';
+        const parsed = parseFloat(value);
+        const normalized = amount ? Math.round(parsed * 100) / 100 : Math.min(parsed, 100);
+        if (!Number.isFinite(normalized) || normalized <= 0) {
+            delete line.discount_type;
+            delete line.discount_value;
+            line.discount = 0;
+        } else {
+            line.discount_type = amount ? 'amt' : 'pct';
+            line.discount_value = normalized;
+        }
+        recalc();
+        save();
+    }
+
     function setCustomer(customer) {
         cart.customer = customer;
         save();
@@ -390,6 +425,7 @@ const useCart = (function () {
         updateQty,
         clear,
         applyDiscount,
+        applyLineDiscount,
         setCustomer,
         restore,
         reprice,

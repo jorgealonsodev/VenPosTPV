@@ -4,12 +4,23 @@ Qué imprime el TPV en el ticket de venta y en las etiquetas. El ticket impreso 
 
 ## Descuentos en el ticket
 
-Cada línea con descuento lleva, debajo, su porcentaje y su importe:
+Cada línea con descuento propio lleva, debajo, su porcentaje y su importe:
 
 ```
 2 x 12,10 € = 24,20 €
 Dto. 10 %: -2,42 €
 ```
+
+El descuento de un producto se pone con el botón de la etiqueta que hay en su línea, en la pantalla de venta: en porcentaje o en euros. En euros es el importe total de la línea, aunque lleve varias unidades, y el ticket lo imprime sin porcentaje («Dto.: -3,00 €»). Solo rebaja ese producto: los demás se devuelven por su precio completo.
+
+Un descuento de todo el ticket (o un cupón) se reparte entre los productos según lo que cuesta cada uno. Debajo de cada producto sale su parte y lo que se ha pagado por él, que es lo que se devuelve si el cliente lo trae:
+
+```
+1 x 36,00 € = 36,00 €
+Dto. ticket: -1,33 € = 34,67 €
+```
+
+También sale al reimprimir ventas anteriores, si guardaron lo pagado por cada línea.
 
 Entre el subtotal y el IVA van los totales de los descuentos, solo los que hay:
 

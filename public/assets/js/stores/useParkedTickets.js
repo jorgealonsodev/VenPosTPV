@@ -34,6 +34,11 @@ const useParkedTickets = (function () {
             // Thumbnail of the ticket line; display only (restore fills it from the catalog when missing).
             image_url: typeof l.image_url === 'string' && /^https?:\/\//i.test(l.image_url) ? l.image_url : null,
         };
+        // The line discount as it was typed, so the restored ticket still follows the quantity.
+        if (['pct', 'amt'].includes(l.discount_type) && Number(l.discount_value) > 0) {
+            line.discount_type = l.discount_type;
+            line.discount_value = Number(l.discount_value);
+        }
         // docs/prd/articulo-libre.md A9: a free item keeps its concept and VAT rate,
         // and its net price is recomputed from that rate (reprice skips it).
         if (l.free_item === true) {

@@ -422,6 +422,7 @@ html, body, #app {
 
 /* Touch: the controls used during a sale are at least 44px. */
 @media (pointer: coarse), (max-width: 1023px) {
+    .ticket-discount-btn,
     .ticket-qty-btn,
     .ticket-remove-btn { width: 44px !important; height: 44px !important; border-radius: 10px !important; }
     .ticket-actions > button { min-height: 44px; font-size: 13px !important; }

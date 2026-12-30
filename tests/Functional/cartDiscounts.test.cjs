@@ -88,13 +88,70 @@ function testTicketLineKeepsTheProductImage() {
     assert.equal(useCart.cart.lines[1].image_url, null);
 }
 
+function testLineAmountDiscountOnlyLowersItsOwnLine() {
+    const useCart = loadCart();
+    useCart.addFree({ concept: 'ENERGY', price: 45, vatRate: 21, qty: 1 });
+    useCart.addFree({ concept: 'TANK', price: 36, vatRate: 21, qty: 1 });
+    const [energy, tank] = useCart.cart.lines;
+
+    useCart.applyLineDiscount(energy.id, 'amt', 3);
+
+    assert.equal(useCart.cart.total, 78);
+    assert.equal(Math.round(energy.price * (1 - energy.discount / 100) * 100) / 100, 42);
+    assert.equal(tank.discount, 0);
+    assert.equal(useCart.cart.discount, null);
+}
+
+function testLineAmountDiscountIsForTheWholeLineAndFollowsTheQuantity() {
+    const useCart = loadCart();
+    useCart.add({ id: 1, name: 'Camisa', price: 10, stock: 3 });
+    const line = useCart.cart.lines[0];
+    useCart.applyLineDiscount(line.id, 'amt', 3);
+    useCart.updateQty(line.id, 1);
+    assert.equal(useCart.cart.total, 17);
+
+    useCart.applyLineDiscount(line.id, 'amt', 15);
+    useCart.updateQty(line.id, -1);
+    assert.equal(useCart.cart.total, 0, 'never below zero');
+}
+
+function testLinePercentageDiscountIsAWholeNumberOfCents() {
+    const useCart = loadCart();
+    useCart.add({ id: 1, name: 'Camisa', price: 9.99, stock: 3 });
+    useCart.add({ id: 2, name: 'Gorro', price: 9.99, stock: 3 });
+    useCart.cart.lines.forEach((l) => useCart.applyLineDiscount(l.id, 'pct', 15));
+
+    // 15 % of 9,99 is 1,4985: 1,50 off each line, 8,49 paid for each.
+    assert.equal(useCart.cart.total, 16.98);
+    assert.equal(useCart.cart.lines[0].discount_value, 15);
+}
+
+function testLineDiscountIsClampedAndClearedWithZero() {
+    const useCart = loadCart();
+    useCart.add({ id: 1, name: 'Camisa', price: 40, stock: 3 });
+    const line = useCart.cart.lines[0];
+    useCart.applyLineDiscount(line.id, 'pct', 150);
+    assert.equal(useCart.cart.total, 0);
+    for (const none of [0, -5, '']) {
+        useCart.applyLineDiscount(line.id, 'pct', 10);
+        useCart.applyLineDiscount(line.id, 'amt', none);
+        assert.equal(line.discount, 0);
+        assert.equal(line.discount_type, undefined);
+        assert.equal(useCart.cart.total, 40);
+    }
+}
+
 function main() {
+    testLineAmountDiscountOnlyLowersItsOwnLine();
+    testLineAmountDiscountIsForTheWholeLineAndFollowsTheQuantity();
+    testLinePercentageDiscountIsAWholeNumberOfCents();
+    testLineDiscountIsClampedAndClearedWithZero();
     testPercentageDiscountIsClampedTo100();
     testNegativeDiscountIsIgnored();
     testAmountDiscountNeverExceedsSubtotal();
     testZeroDiscountClearsPreviousDiscount();
     testTicketLineKeepsTheProductImage();
-    console.log('cartDiscounts functional harness: 5 passed');
+    console.log('cartDiscounts functional harness: 9 passed');
 }
 
 try {

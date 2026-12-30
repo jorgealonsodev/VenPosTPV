@@ -141,7 +141,10 @@ class EscPosTicketBuilder
                 $total = number_format($line->lineTotal, 2);
                 $printer->text($this->wrap("  {$qty} x {$unit} € = {$total} €", $columns) . "\n");
                 if ($line->discountAmount > 0) {
-                    $printer->text($this->wrap('  Dto. ' . TicketData::formatRate($line->discountPct) . ': -' . number_format($line->discountAmount, 2) . ' €', $columns) . "\n");
+                    $printer->text($this->wrap('  Dto.' . ($line->discountPct > 0 ? ' ' . TicketData::formatRate($line->discountPct) : '') . ': -' . number_format($line->discountAmount, 2) . ' €', $columns) . "\n");
+                }
+                if ($ticketData->ticketDiscount > 0 && $line->ticketDiscountShare > 0 && $line->paidTotal !== null) {
+                    $printer->text($this->wrap('  ' . $this->sanitize($ticketData->ticketDiscountLabel) . ': -' . number_format($line->ticketDiscountShare, 2) . ' € = ' . number_format($line->paidTotal, 2) . ' €', $columns) . "\n");
                 }
             } else {
                 $printer->text("  Cant: {$qty}\n");

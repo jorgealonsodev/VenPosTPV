@@ -90,7 +90,7 @@
         <div class="item">
             <div class="item-name">{{ line.name }}</div>
             {% if not giftMode %}
-                <div>{{ line.quantity }} x {{ line.unitPrice|number_format(2, ',', '.') }} € = {{ line.lineTotal|number_format(2, ',', '.') }} €</div>{% if line.discountAmount > 0 %}<div>Dto. {{ ticket.formatRate(line.discountPct) }}: -{{ line.discountAmount|number_format(2, ',', '.') }} €</div>{% endif %}
+                <div>{{ line.quantity }} x {{ line.unitPrice|number_format(2, ',', '.') }} € = {{ line.lineTotal|number_format(2, ',', '.') }} €</div>{% if line.discountAmount > 0 %}<div>Dto.{% if line.discountPct > 0 %} {{ ticket.formatRate(line.discountPct) }}{% endif %}: -{{ line.discountAmount|number_format(2, ',', '.') }} €</div>{% endif %}{% if ticket.ticketDiscount > 0 and line.ticketDiscountShare > 0 and line.paidTotal is not null %}<div>{{ ticket.ticketDiscountLabel }}: -{{ line.ticketDiscountShare|number_format(2, ',', '.') }} € = {{ line.paidTotal|number_format(2, ',', '.') }} €</div>{% endif %}
 
             {% else %}
                 <div>Cant: {{ line.quantity }}</div>

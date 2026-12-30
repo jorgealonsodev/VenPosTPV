@@ -179,6 +179,22 @@ class ParkedTicketServiceTest extends TestCase
         $this->assertEquals($created['lines'], $stored, 'the stored lines are the returned ones');
     }
 
+    public function testParkTicketKeepsTheLineDiscountAsTyped(): void
+    {
+        $conn = $this->createMock(Connection::class);
+        $conn->method('fetchAssociative')->willReturn(false);
+        $conn->method('lastInsertId')->willReturn('45');
+
+        $created = (new ParkedTicketService($conn))->park(['client_ref' => 'parked_disc', 'user_id' => 3, 'lines' => [
+            ['id' => 'l1', 'product_id' => 12, 'name' => 'Abrigo', 'price' => 45.0, 'qty' => 1, 'discount' => 3 / 45 * 100, 'discount_type' => 'amt', 'discount_value' => 3],
+            ['id' => 'l2', 'product_id' => 13, 'name' => 'Gorro', 'price' => 6.0, 'qty' => 1, 'discount' => 0, 'discount_type' => 'other', 'discount_value' => 3],
+        ]]);
+
+        $this->assertSame(48.0, $created['total']);
+        $this->assertSame(['amt', 3.0], [$created['lines'][0]['discount_type'], $created['lines'][0]['discount_value']]);
+        $this->assertArrayNotHasKey('discount_type', $created['lines'][1]);
+    }
+
     public function testParkTicketIsIdempotentOnExistingClientRef(): void
     {
         $conn = $this->createMock(Connection::class);
