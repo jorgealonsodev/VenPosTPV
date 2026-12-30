@@ -199,6 +199,7 @@ final class LocalFirstCheckoutMySqlIntegrationTest extends TestCase
         $this->assertSame($this->code(1), $payload['reference'], 'the ticket code is the PrestaShop reference');
         $this->assertSame(JsonKeys::sorted([['id_product' => self::PRODUCT, 'id_product_attribute' => 0, 'quantity' => 2, 'price' => self::PRICE]]), JsonKeys::sorted($payload['products']));
         $this->assertSame('cash', $payload['payment_method']);
+        $this->assertArrayNotHasKey('discount_amount', $payload, 'a sale without discount uploads as before');
 
         $this->assertEquals([new PrintTicketMessage(TicketDataResolver::saleKey($orderId), self::TERMINAL_ID)], $this->dispatched);
         $this->assertSame(1, $this->drawerOpens);
@@ -399,6 +400,9 @@ final class LocalFirstCheckoutMySqlIntegrationTest extends TestCase
                 'discount' => ['type' => 'pct', 'value' => 5], 'total' => 20.69];
             $sale = $this->service()->createOrder(1, $cart, $method, $tendered);
             $ticket = $resolver->resolve(TicketDataResolver::saleKey($sale['order_id']));
+
+            $payload = json_decode((string) $this->connection->fetchOne("SELECT payload FROM outbox WHERE type = 'sale' AND order_id = ?", [$sale['order_id']]), true);
+            $this->assertSame([3.51, self::PRICE], [$payload['discount_amount'], $payload['products'][0]['price']], $method . ': the shop gets both discounts apart from the price');
 
             $this->assertSame([10.0, 2.42], [$ticket->lines[0]->discountPct, $ticket->lines[0]->discountAmount], $method);
             $this->assertSame([2.42, 1.09, 'Dto. ticket (5 %)'], [$ticket->itemsDiscount(), $ticket->ticketDiscount, $ticket->ticketDiscountLabel], $method);

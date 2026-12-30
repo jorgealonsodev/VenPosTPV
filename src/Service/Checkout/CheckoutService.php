@@ -267,7 +267,7 @@ class CheckoutService
         $ticketDiscount = self::ticketDiscount($cartData['discount'] ?? null);
 
         $customer = $this->customerDirectory()->resolveForSale($cartData['customer'] ?? null);
-        $payload = $this->orderPayload($lines, $customer, $paymentMethod, $amountTendered);
+        $payload = $this->orderPayload($lines, $customer, $paymentMethod, $amountTendered, $total);
         $cashContext = $this->cashSessionService->requireOpenSession($userId);
         // What the customer still pays; the whole total without an exchange credit.
         $payable = round(max(0.0, $total - $exchangeCredit), 2);
@@ -368,17 +368,24 @@ class CheckoutService
      *
      * @return array<string, mixed>
      */
-    private function orderPayload(array $lines, array $customer, string $paymentMethod, float $amountTendered): array
+    private function orderPayload(array $lines, array $customer, string $paymentMethod, float $amountTendered, float $total): array
     {
+        $products = self::orderProducts($lines);
+        // Every discount typed at the till, per product or on the ticket (TPV Connect
+        // 0.11.0; earlier versions ignore it and create the order at full price).
+        $gross = array_sum(array_map(static fn (array $product): float => round($product['quantity'] * $product['price'], 2), $products));
+        $discount = round($gross - $total, 2);
+
         return [
-            'products' => self::orderProducts($lines),
+            'products' => $products,
             'id_customer' => $customer['ps_customer_id'],
             'id_currency' => 1,
             'id_shop' => (SessionValue::int('shop_id') ?? 1),
             'payment_method' => $paymentMethod,
             'amount_tendered' => $amountTendered,
             'notes' => '',
-        ] + ($customer['local_id'] !== null ? ['_customer_local_id' => $customer['local_id']] : []);
+        ] + ($discount > 0 ? ['discount_amount' => $discount] : [])
+          + ($customer['local_id'] !== null ? ['_customer_local_id' => $customer['local_id']] : []);
     }
 
     /**

@@ -15,6 +15,7 @@ require_once _PS_MODULE_DIR_ . 'tpvconnect/classes/CouponCheckout.php';
 require_once _PS_MODULE_DIR_ . 'tpvconnect/classes/ReferencedOrderCreator.php';
 require_once _PS_MODULE_DIR_ . 'tpvconnect/classes/FreeItemOrderLines.php';
 require_once _PS_MODULE_DIR_ . 'tpvconnect/classes/LeftoverVoucher.php';
+require_once _PS_MODULE_DIR_ . 'tpvconnect/classes/TpvOrderDiscount.php';
 require_once _PS_MODULE_DIR_ . 'tpvconnect/classes/TpvOrderMail.php';
 
 /**
@@ -57,6 +58,7 @@ class TpvconnectOrdersModuleFrontController extends ModuleFrontController
         $errors = array_merge(
             $this->validateInput($data),
             CouponCheckout::validateCouponRequest($data),
+            TpvOrderDiscount::validateRequest($data),
             ReferencedOrderCreator::validateRequest($data),
             FreeItemOrderLines::validateRequest($data, FreeItemCatalog::load())
         );
@@ -181,7 +183,17 @@ class TpvconnectOrdersModuleFrontController extends ModuleFrontController
 
             // Retain the existing non-coupon path, sharing only cart construction.
             $cart = $checkout->buildCart($data, $freeLines);
-            $result = $this->validateOrderFromCart($cart, $data, (float) $cart->getOrderTotal(true, Cart::BOTH));
+            $discount = new TpvOrderDiscount();
+            $discount->applyTo($cart, $data);
+            try {
+                $result = $this->validateOrderFromCart($cart, $data, (float) $cart->getOrderTotal(true, Cart::BOTH));
+            } catch (Throwable $e) {
+                // An order created before the failure keeps its rule.
+                if ((int) Order::getIdByCartId((int) $cart->id) < 1) {
+                    $discount->discard();
+                }
+                throw $e;
+            }
             $freeLines->nameOrderLines((int) $result['order_id'], $data['products']);
 
             return $result;

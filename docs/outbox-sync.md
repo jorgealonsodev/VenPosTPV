@@ -237,6 +237,20 @@ Both read the outbox in the same transaction as `catalog_stock`. Between an uplo
 reaching PrestaShop and its row becoming `done`, one push or pull can be off by that
 quantity; the next one (30 s / 1 min) corrects it.
 
+### Descuentos manuales
+
+`discount_amount` in the sale payload is every discount typed at the till, per product
+and on the ticket, in euros with VAT: the lines' full price minus the ticket total. It
+is only sent when there is one. TPV Connect 0.11.0 or later applies it to the order as
+a cart rule of its own («Descuento TPV»), so the order's total is what was charged and
+its lines keep their full price. Refunds do not change: they send what each line paid.
+
+- Earlier module versions ignore the field: the order is created at full price.
+- Sales queued before the TPV update have no `discount_amount` and orders already in
+  the shop are not touched: both keep the full price.
+- If PrestaShop cannot apply the discount to the cent, the order is created at full
+  price and the shop's log (Parámetros avanzados > Registros) says so.
+
 ## Pending uploads and incidents (PRD I1-I3)
 
 - `GET /api/sync/outbox-status` (anyone logged in) answers
