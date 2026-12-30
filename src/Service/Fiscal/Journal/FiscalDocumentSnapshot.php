@@ -43,7 +43,7 @@ use VenPosTPV\Service\Sale\TicketNumberer;
  */
 class FiscalDocumentSnapshot
 {
-    /** The series of a coupon sale: numbered by the shop (its order reference), no local counter. */
+    /** The series of the older coupon sales, numbered by the shop (its order reference): no local counter. */
     public const SHOP_SERIES = 'PS';
 
     /** @var array<string, list<string>> kind => rows that statements after the issue may change */
@@ -187,9 +187,10 @@ class FiscalDocumentSnapshot
     {
         $orderId = $record['order_id'] !== null ? (int) $record['order_id'] : null;
         $order = $orderId !== null ? $this->row('SELECT * FROM order_meta WHERE id = ?', [$orderId]) : null;
-        $coupon = preg_match(self::TICKET, $number, $parts) !== 1;
+        $shopNumber = preg_match(self::TICKET, $number, $parts) !== 1;
+        $coupon = $shopNumber || self::paidWithCoupon($order);
 
-        if ($coupon) {
+        if ($shopNumber) {
             $series = self::SHOP_SERIES;
             $counter = null;
         } else {
@@ -223,6 +224,19 @@ class FiscalDocumentSnapshot
         }
 
         return ['kind' => FiscalRecorder::SALE, 'series' => $series, 'counter' => $counter, 'rows' => $rows];
+    }
+
+    /**
+     * A coupon sale: created in PrestaShop first, so it has no upload and its cash
+     * movement names the shop's order.
+     *
+     * @param array<string, mixed>|null $order
+     */
+    private static function paidWithCoupon(?array $order): bool
+    {
+        $breakdown = $order !== null ? json_decode((string) $order['payment_breakdown'], true) : null;
+
+        return \is_array($breakdown) && \is_array($breakdown['coupon'] ?? null);
     }
 
     /** @param array<string, mixed> $record */

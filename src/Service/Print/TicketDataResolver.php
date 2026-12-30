@@ -325,7 +325,7 @@ class TicketDataResolver
 
     /**
      * PRD S5: the reference PrestaShop gave the order when it is not the ticket code
-     * (OutboxSync keeps it in ps_reference only then); null otherwise.
+     * (kept in ps_reference only then: OutboxSync, or a coupon sale); null otherwise.
      */
     private function webOrderReference(int $orderId, string $reference): ?string
     {

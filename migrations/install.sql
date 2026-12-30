@@ -105,7 +105,8 @@ CREATE TABLE IF NOT EXISTS movement (
 -- 6. order_meta
 -- Version00000031: local key `id`; `reference` is the ticket code (A26000123) and
 -- the PrestaShop order reference; ps_order_id is set once the sale is uploaded;
--- ps_reference only when PrestaShop answered a different reference; synced = 0
+-- ps_reference only when the PrestaShop order has a different reference (also every
+-- coupon sale, whose order the shop creates first); synced = 0
 -- while the upload is pending.
 CREATE TABLE IF NOT EXISTS order_meta (
     id BIGINT UNSIGNED AUTO_INCREMENT PRIMARY KEY,

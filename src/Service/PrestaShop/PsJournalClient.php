@@ -59,7 +59,7 @@ class PsJournalClient
 
     /**
      * Whether the module can store a document with this number (open point O6: a
-     * shop's order reference, the number of a coupon sale, may hold other characters).
+     * shop's order reference, the number of an older coupon sale, may hold other characters).
      */
     public static function fitsNumber(string $number): bool
     {

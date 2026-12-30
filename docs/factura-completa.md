@@ -35,6 +35,10 @@ Solo con el consentimiento del cliente (art. 9.2): la casilla del resumen o la d
 
 Con el mismo consentimiento que el email (la casilla de la ventana de envío dice «El cliente acepta recibir la factura por email o WhatsApp» y se guarda igual con la factura). Sin él no se crea el enlace: «El cliente no ha aceptado recibir la factura en formato electrónico». No hace falta cuenta de correo. Ver [enviar-por-whatsapp.md](enviar-por-whatsapp.md).
 
+## Ventas con cupón o vale
+
+Se canjean como cualquier otra: la factura es por lo que pagó el cliente, con el cupón como descuento, y sustituye al número de ticket de la caja (`A26000123`). Las ventas con cupón anteriores a ese número se emitieron con la referencia del pedido de PrestaShop (`XKBKNABJK`); la factura sustituye a esa referencia si es la de su registro fiscal `F2`.
+
 ## Cuándo no se puede canjear
 
 | Situación | Mensaje |
